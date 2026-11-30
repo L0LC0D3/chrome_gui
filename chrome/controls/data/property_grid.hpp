@@ -2,7 +2,9 @@
 
 #include <chrome/controls/data/field_desc.hpp>
 #include <chrome/controls/core/control.hpp>
+#include <chrome/controls/core/dropdown.hpp>
 #include <chrome/controls/core/number_field.hpp>
+#include <chrome/controls/core/text_field.hpp>
 
 #include <cstdint>
 
@@ -11,11 +13,14 @@ namespace chrome
     // Name and value rows for the fields of components, driven by the editor's reflection: a group is a component's name
     // over one row for each of its field_desc, and the row shows the field in a form that fits its type. A float or an
     // integer is one cell, a boolean is a box, and a vec3, a quaternion (as euler degrees) and a colour are three cells,
-    // the colour with a swatch. A row's name takes the left of the grid and its value the right, and the line between them
+    // the colour with a swatch. A choice is one cell that opens a list of its names, and a text one cell that opens a text
+    // field; a text that the field cannot hold as it is (longer than it takes, or with line breaks or tabs) is shown and
+    // not edited. A row's name takes the left of the grid and its value the right, and the line between them
     // can be dragged. The values are read from memory on every paint, so the grid shows what is there.
     //
     // A cell is edited by a click, which opens a number field over it, or by dragging sideways on it, which changes the
-    // value by one step for each pixel (Shift ten times as much, Ctrl a tenth). A box is toggled by a click. Up and Down
+    // value by one step for each pixel (Shift ten times as much, Ctrl a tenth). Only numbers are dragged. A box is
+    // toggled by a click. Up and Down
     // move between rows, Left and Right between cells, Enter or F2 edits or toggles, and a group is folded with Enter, Left
     // and Right. Tab in an edit goes on to the next cell.
     //
@@ -34,8 +39,9 @@ namespace chrome
         static constexpr std::uint32_t k_max_groups = 16;
         static constexpr std::uint32_t k_max_rows = 512;
 
-        // A field changed. value points at field_size(type) bytes in the field's own layout. final is false while a drag is
-        // still going, so the owner can fold those edits into one, and true for the last or for an edit that is a single step.
+        // A field changed. value points at field_size(type) bytes in the field's own layout, or for a text at the new
+        // string, UTF-8 with a terminator. final is false while a drag is still going, so the owner can fold those edits
+        // into one, and true for the last or for an edit that is a single step.
         using edit_fn = void (*)(void* user, property_grid& source, std::uint32_t group, std::uint32_t field, const void* value, bool final) noexcept;
 
         // Adds a group at the end, and returns its place, or k_none when the grid is full. The name and the fields have to
@@ -83,9 +89,13 @@ namespace chrome
         void paint(void* dc) const noexcept override;
         [[nodiscard]] bool takes_wheel() const noexcept override { return true; }
         [[nodiscard]] mouse_cursor cursor_at(std::int32_t x, std::int32_t y) const noexcept override;
-        // The caret of an edit blinks.
-        [[nodiscard]] bool animating() const noexcept override { return m_editing; }
+        // The caret of an edit blinks, and the list of a choice grows and shrinks.
+        [[nodiscard]] bool animating() const noexcept override { return m_editing || m_choice.animating(); }
         bool animate(std::uint64_t now_ms) noexcept override;
+        // The list of a choice.
+        [[nodiscard]] bool overlay_open() const noexcept override { return m_choice.overlay_open(); }
+        [[nodiscard]] dock_rect overlay_area() const noexcept override { return m_choice.overlay_area(); }
+        void paint_overlay(void* dc) const noexcept override { m_choice.paint_overlay(dc); }
 
     protected:
         void on_press(std::int32_t x, std::int32_t y) noexcept override;
@@ -108,7 +118,7 @@ namespace chrome
             // A press on a cell that has not moved yet. It edits on release, or scrubs once the mouse has moved.
             cell,
             scrub,
-            // A press inside the open edit, which belongs to the number field.
+            // A press inside the open edit or its list, which belongs to the control that edits.
             editor
         };
 
@@ -158,6 +168,16 @@ namespace chrome
         [[nodiscard]] const field_desc* field_of(const row& item) const noexcept;
         [[nodiscard]] static std::uint32_t cell_count(field_type type) noexcept;
         [[nodiscard]] static bool is_number(field_type type) noexcept;
+        // The type of the field being edited. boolean when there is none.
+        [[nodiscard]] field_type edit_type() const noexcept;
+        // The control that edits a cell of the type.
+        [[nodiscard]] control& editor_of(field_type type) noexcept;
+        // The string of a text field, cut to out. false when there is none, or it did not fit.
+        [[nodiscard]] bool read_text(const row& item, char* out, std::size_t capacity) const noexcept;
+        // Reports what the text editor holds, when it differs from what it started with.
+        void commit_text() noexcept;
+        // Hands the mouse to the controls that edit.
+        void forward_mouse(mouse_event event, std::int32_t x, std::int32_t y) noexcept;
         // The value of one cell, in the units the grid shows it in.
         [[nodiscard]] bool read_cell(const row& item, std::uint32_t cell, double& value) const noexcept;
         void write_cell(const row& item, std::uint32_t cell, double value, bool final) noexcept;
@@ -174,6 +194,8 @@ namespace chrome
         // The next cell that can be edited, in the direction, or false at the end.
         [[nodiscard]] bool next_cell(std::int32_t direction, std::int32_t& row_index, std::uint32_t& cell) const noexcept;
         static void editor_changed(void* user, number_field& source) noexcept;
+        static void choice_changed(void* user, dropdown& source) noexcept;
+        static bool text_acted(void* user, text_field& source, text_action action) noexcept;
 
         group m_groups[k_max_groups]{};
         std::uint32_t m_group_count{0};
@@ -207,9 +229,14 @@ namespace chrome
         double m_press_value{0.0};
         double m_scrub_from{0.0};
 
-        // The number field of an edit, in a set of its own so it gets the mouse and the keys through the usual route.
+        // The controls that edit a cell, in a set of their own so they get the mouse and the keys through the usual route.
+        // The one in use is over its cell, and the others have no area.
         control_set m_inner;
         number_field m_editor;
+        dropdown m_choice;
+        text_field m_text;
+        // What the text of an edit was before it.
+        char m_text_before[k_max_field_text]{};
         bool m_editing{false};
         std::int32_t m_edit_row{k_none};
         std::uint32_t m_edit_cell{0};

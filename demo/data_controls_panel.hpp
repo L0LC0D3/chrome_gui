@@ -62,6 +62,9 @@ namespace chrome
     {
         float fov_y{1.0472f};
         float near_plane{0.1f};
+        // The place of the value in a list of names.
+        std::uint8_t projection{0};
+        char name[64]{"Main camera"};
     };
 
     // A drafting board for the editor's data controls, the ones that show many rows of something. It is the Controls panel

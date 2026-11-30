@@ -1954,7 +1954,21 @@ namespace chrome
             make_field("enabled", field_type::boolean, offsetof(demo_light, enabled)),
         };
 
+        constexpr const char* k_projections[] = {"perspective", "orthographic", "fisheye"};
+
+        // A text field of a grid, over a string that is an array of characters.
+        constexpr text_access k_name_access{
+            [](const void* field, char* out, std::size_t capacity) noexcept -> std::size_t {
+                return static_cast<std::size_t>(std::max(std::snprintf(out, capacity, "%s", static_cast<const char*>(field)), 0));
+            },
+            [](void* field, const char* text) noexcept {
+                constexpr std::size_t k_room = sizeof(demo_camera::name);
+                return std::snprintf(static_cast<char*>(field), k_room, "%s", text) < static_cast<int>(k_room);
+            }};
+
         constexpr field_desc k_camera_fields[] = {
+            make_text_field("name", offsetof(demo_camera, name), k_name_access),
+            make_choice_field("projection", offsetof(demo_camera, projection), k_projections),
             make_field("fov_y", field_type::f32, offsetof(demo_camera, fov_y)),
             make_field("near_plane", field_type::f32, offsetof(demo_camera, near_plane)),
         };
@@ -1969,7 +1983,7 @@ namespace chrome
         constexpr group_desc k_groups[] = {
             {"pose", k_pose_fields, 3},
             {"light", k_light_fields, 3},
-            {"camera", k_camera_fields, 2},
+            {"camera", k_camera_fields, 4},
         };
     }
 
@@ -1981,12 +1995,12 @@ namespace chrome
         void* const rows[] = {&m_pose, &m_light, &m_camera};
 
         property_grid& editable = m_grids[0];
-        editable.set_name("Inspector").set_rows(14).set_width(400).set_on_edit(&data_controls_panel::property_edited, this);
+        editable.set_name("Inspector").set_rows(16).set_width(400).set_on_edit(&data_controls_panel::property_edited, this);
         editable.set_tooltip("Click a value to type it, or drag sideways on it. Shift is faster and Ctrl finer. Drag the line between the columns");
 
         // The second grid shows the same memory and cannot change it, so an edit above shows here as well.
         property_grid& watching = m_grids[1];
-        watching.set_name("Read only").set_rows(14).set_width(400).set_read_only(true);
+        watching.set_name("Read only").set_rows(16).set_width(400).set_read_only(true);
 
         for (std::uint32_t i = 0; i < 3; ++i)
         {

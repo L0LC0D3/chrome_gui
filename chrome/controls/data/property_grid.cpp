@@ -73,7 +73,9 @@ namespace chrome
     property_grid::property_grid() noexcept
     {
         m_editor.set_buttons(false).set_on_change(&property_grid::editor_changed, this);
-        const bool added = m_inner.add(m_editor);
+        m_choice.set_on_change(&property_grid::choice_changed, this);
+        m_text.set_on_action(&property_grid::text_acted, this);
+        const bool added = m_inner.add(m_editor) && m_inner.add(m_choice) && m_inner.add(m_text);
         (void)added;
     }
 
@@ -200,6 +202,8 @@ namespace chrome
         case field_type::f32:
         case field_type::u32:
         case field_type::boolean:
+        case field_type::choice:
+        case field_type::text:
             return 1;
 
         case field_type::vec3:
@@ -213,7 +217,42 @@ namespace chrome
 
     bool property_grid::is_number(field_type type) noexcept
     {
-        return type != field_type::boolean;
+        return type != field_type::boolean && type != field_type::choice && type != field_type::text;
+    }
+
+    field_type property_grid::edit_type() const noexcept
+    {
+        if (!m_editing || m_edit_row < 0 || m_edit_row >= static_cast<std::int32_t>(m_row_count))
+            return field_type::boolean;
+
+        const field_desc* field = field_of(m_rows[m_edit_row]);
+        return field != nullptr ? field->type : field_type::boolean;
+    }
+
+    control& property_grid::editor_of(field_type type) noexcept
+    {
+        if (type == field_type::choice)
+            return m_choice;
+
+        if (type == field_type::text)
+            return m_text;
+
+        return m_editor;
+    }
+
+    bool property_grid::read_text(const row& item, char* out, std::size_t capacity) const noexcept
+    {
+        const field_desc* field = field_of(item);
+        const void* base = m_groups[item.group].base;
+        out[0] = '\0';
+
+        if (field == nullptr || base == nullptr || field->type != field_type::text || field->access == nullptr ||
+            field->access->read == nullptr)
+            return false;
+
+        const std::size_t length = field->access->read(static_cast<const unsigned char*>(base) + field->offset, out, capacity);
+        out[capacity - 1] = '\0';
+        return length < capacity;
     }
 
     double property_grid::step_of(field_type type) noexcept
@@ -281,6 +320,13 @@ namespace chrome
             value = at[0] != 0 ? 1.0 : 0.0;
             return true;
 
+        case field_type::choice:
+            value = at[0];
+            return true;
+
+        case field_type::text:
+            return false;
+
         case field_type::vec3:
         case field_type::color3:
         {
@@ -338,6 +384,16 @@ namespace chrome
             bytes[0] = value != 0.0 ? 1 : 0;
             break;
 
+        case field_type::choice:
+            if (value < 0.0 || value >= static_cast<double>(field->choice_count))
+                return;
+
+            bytes[0] = static_cast<unsigned char>(value);
+            break;
+
+        case field_type::text:
+            return;
+
         case field_type::vec3:
         case field_type::color3:
         {
@@ -384,7 +440,13 @@ namespace chrome
             return;
 
         const field_desc& field = m_groups[group_index].fields[field_index];
-        std::memcpy(static_cast<unsigned char*>(m_groups[group_index].base) + field.offset, value, field_size(field.type));
+        unsigned char* at = static_cast<unsigned char*>(m_groups[group_index].base) + field.offset;
+
+        if (field.type != field_type::text)
+            std::memcpy(at, value, field_size(field.type));
+        else if (field.access != nullptr && field.access->write != nullptr)
+            (void)field.access->write(at, static_cast<const char*>(value));
+
         invalidate();
     }
 
@@ -534,7 +596,7 @@ namespace chrome
     void property_grid::place_editor() noexcept
     {
         if (m_editing && m_edit_row >= 0 && m_edit_row < static_cast<std::int32_t>(m_row_count))
-            m_editor.set_area(cell_rect(m_edit_row, m_edit_cell));
+            editor_of(edit_type()).set_area(cell_rect(m_edit_row, m_edit_cell));
     }
 
     control_size property_grid::preferred_size(void* dc) const noexcept
@@ -586,10 +648,54 @@ namespace chrome
         const field_desc* field = field_of(item);
         double value = 0.0;
 
-        if (field == nullptr || !is_number(field->type) || !read_cell(item, cell, value))
+        if (field == nullptr || field->type == field_type::boolean || m_groups[item.group].base == nullptr)
+            return;
+
+        if (field->type != field_type::text && !read_cell(item, cell, value))
             return;
 
         end_edit();
+
+        if (field->type == field_type::text)
+        {
+            if (field->access == nullptr || field->access->write == nullptr ||
+                !read_text(item, m_text_before, sizeof(m_text_before)))
+                return;
+
+            for (const char* c = m_text_before; *c != '\0'; ++c)
+            {
+                if (static_cast<unsigned char>(*c) < 0x20)
+                    return;
+            }
+
+            // Only what the field gives back as it took it can be edited without losing any of it.
+            m_text.set_text(m_text_before);
+            char held[k_max_field_text];
+            (void)m_text.get_text(held, static_cast<std::int32_t>(sizeof(held)));
+
+            if (std::strcmp(held, m_text_before) != 0)
+                return;
+        }
+
+        // The controls that are not in use have no area.
+        m_editor.set_area({});
+        m_text.set_area({});
+        m_choice.close();
+
+        if (field->type == field_type::choice)
+        {
+            m_choice.clear_items();
+
+            for (std::uint32_t i = 0; i < field->choice_count; ++i)
+                (void)m_choice.add_item(field->choices[i]);
+
+            m_choice.select(static_cast<std::int32_t>(value));
+            m_choice.set_bounds(area());
+        }
+        else
+        {
+            m_choice.set_area({});
+        }
 
         switch (field->type)
         {
@@ -610,14 +716,21 @@ namespace chrome
             break;
         }
 
-        m_editor.set_step(step_of(field->type)).set_decimals(decimals_of(field->type)).set_value(value);
+        if (is_number(field->type))
+            m_editor.set_step(step_of(field->type)).set_decimals(decimals_of(field->type)).set_value(value);
+
         m_edit_row = row_index;
         m_edit_cell = cell;
         m_current = row_index;
         m_cell = cell;
         m_editing = true;
         place_editor();
-        m_inner.set_focus(&m_editor);
+        m_inner.set_focus(&editor_of(field->type));
+
+        // The list of a choice opens at once.
+        if (field->type == field_type::choice)
+            (void)m_inner.on_key(k_key_enter, false, false, false);
+
         invalidate();
     }
 
@@ -633,6 +746,10 @@ namespace chrome
 
     void property_grid::settle_edit() noexcept
     {
+        // A choice is over when its list has closed.
+        if (m_editing && edit_type() == field_type::choice && !m_choice.is_open())
+            m_inner.blur();
+
         if (m_editing && m_inner.focused() == nullptr)
         {
             m_editing = false;
@@ -647,6 +764,56 @@ namespace chrome
 
         if (self.m_editing && self.m_edit_row >= 0 && self.m_edit_row < static_cast<std::int32_t>(self.m_row_count))
             self.write_cell(self.m_rows[self.m_edit_row], self.m_edit_cell, source.value(), true);
+    }
+
+    void property_grid::choice_changed(void* user, dropdown& source) noexcept
+    {
+        auto& self = *static_cast<property_grid*>(user);
+
+        if (self.edit_type() == field_type::choice)
+            self.write_cell(self.m_rows[self.m_edit_row], 0, source.selected(), true);
+    }
+
+    void property_grid::commit_text() noexcept
+    {
+        if (edit_type() != field_type::text || m_read_only)
+            return;
+
+        char now[k_max_field_text];
+        (void)m_text.get_text(now, static_cast<std::int32_t>(sizeof(now)));
+
+        if (std::strcmp(now, m_text_before) == 0)
+            return;
+
+        std::memcpy(m_text_before, now, sizeof(now));
+        const row item = m_rows[m_edit_row];
+
+        if (m_edit != nullptr)
+            m_edit(m_edit_user, *this, item.group, static_cast<std::uint32_t>(item.field), now, true);
+        else
+            apply(item.group, static_cast<std::uint32_t>(item.field), now);
+
+        invalidate();
+    }
+
+    bool property_grid::text_acted(void* user, text_field&, text_action action) noexcept
+    {
+        // Enter and leaving the field keep what was typed. Escape has put the old text back before the field is left.
+        if (action == text_action::submitted || action == text_action::blurred)
+            static_cast<property_grid*>(user)->commit_text();
+
+        return true;
+    }
+
+    void property_grid::forward_mouse(mouse_event event, std::int32_t x, std::int32_t y) noexcept
+    {
+        panel_mouse mouse;
+        mouse.event = event;
+        mouse.x = x;
+        mouse.y = y;
+        mouse.ctrl = ctrl_down();
+        mouse.shift = shift_down();
+        (void)m_inner.on_mouse(mouse);
     }
 
     void property_grid::toggle_group(std::uint32_t group_index) noexcept
@@ -684,7 +851,7 @@ namespace chrome
         {
             const field_desc* field = field_of(m_rows[r]);
 
-            if (field != nullptr && is_number(field->type))
+            if (field != nullptr && field->type != field_type::boolean)
             {
                 const std::int32_t count = static_cast<std::int32_t>(cell_count(field->type));
 
@@ -717,15 +884,11 @@ namespace chrome
 
         if (m_editing)
         {
-            if (contains(m_editor.area(), x, y))
+            const bool listed = m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y);
+
+            if (listed || contains(editor_of(edit_type()).area(), x, y))
             {
-                panel_mouse mouse;
-                mouse.event = mouse_event::down;
-                mouse.x = x;
-                mouse.y = y;
-                mouse.ctrl = ctrl_down();
-                mouse.shift = shift_down();
-                (void)m_inner.on_mouse(mouse);
+                forward_mouse(mouse_event::down, x, y);
                 m_drag = drag_kind::editor;
                 invalidate();
                 return;
@@ -734,6 +897,10 @@ namespace chrome
             // A click anywhere else ends the edit, and then does what it would have done.
             end_edit();
         }
+
+        // The press can come from over a list that is closing, outside the grid.
+        if (!contains(area(), x, y))
+            return;
 
         const dock_rect box = inner();
 
@@ -821,13 +988,7 @@ namespace chrome
 
         if (m_drag == drag_kind::editor)
         {
-            panel_mouse mouse;
-            mouse.event = mouse_event::move;
-            mouse.x = x;
-            mouse.y = y;
-            mouse.ctrl = ctrl_down();
-            mouse.shift = shift_down();
-            (void)m_inner.on_mouse(mouse);
+            forward_mouse(mouse_event::move, x, y);
             return true;
         }
 
@@ -848,8 +1009,14 @@ namespace chrome
             return true;
         }
 
-        if (m_drag == drag_kind::cell && std::abs(x - m_press_x) >= draw::px(k_scrub_distance))
-            m_drag = drag_kind::scrub;
+        if (m_drag == drag_kind::cell && std::abs(x - m_press_x) >= draw::px(k_scrub_distance) && m_press_row >= 0 &&
+            m_press_row < static_cast<std::int32_t>(m_row_count))
+        {
+            const field_desc* pressed_field = field_of(m_rows[m_press_row]);
+
+            if (pressed_field != nullptr && is_number(pressed_field->type))
+                m_drag = drag_kind::scrub;
+        }
 
         if (m_drag == drag_kind::scrub && m_press_row >= 0 && m_press_row < static_cast<std::int32_t>(m_row_count))
         {
@@ -873,7 +1040,11 @@ namespace chrome
     {
         m_x = x;
         m_y = y;
-        const std::int32_t index = bar_needed() && x >= bar_left() ? k_none : row_at(y);
+        // Nothing under an open list is pointed at.
+        const bool listed = m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y);
+        const std::int32_t index = listed || (bar_needed() && x >= bar_left()) || x < area().x || x >= area().x + area().width
+            ? k_none
+            : row_at(y);
         const std::int32_t cell = index != k_none ? cell_at(index, x, y) : k_none;
         bool changed = false;
 
@@ -901,13 +1072,7 @@ namespace chrome
 
         if (kind == drag_kind::editor)
         {
-            panel_mouse mouse;
-            mouse.event = mouse_event::up;
-            mouse.x = m_x;
-            mouse.y = m_y;
-            mouse.ctrl = ctrl_down();
-            mouse.shift = shift_down();
-            (void)m_inner.on_mouse(mouse);
+            forward_mouse(mouse_event::up, m_x, m_y);
             settle_edit();
         }
         else if (kind == drag_kind::scrub && m_press_row >= 0 && m_press_row < static_cast<std::int32_t>(m_row_count))
@@ -925,8 +1090,20 @@ namespace chrome
 
     bool property_grid::on_wheel(std::int32_t x, std::int32_t y, std::int32_t notches) noexcept
     {
-        (void)x;
-        (void)y;
+        if (m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y))
+        {
+            panel_mouse mouse;
+            mouse.event = mouse_event::wheel;
+            mouse.x = x;
+            mouse.y = y;
+            mouse.wheel = notches;
+            return m_inner.on_wheel(mouse);
+        }
+
+        // The grid does not scroll away under an open list.
+        if (edit_type() == field_type::choice)
+            end_edit();
+
         const std::int32_t before = m_first;
         set_first(m_first - notches * k_wheel_rows);
         return m_first != before;
@@ -953,7 +1130,12 @@ namespace chrome
                 return true;
             }
 
+            const bool entered = key == k_key_enter && edit_type() == field_type::text;
             const bool used = m_inner.on_key(key, ctrl, shift, alt);
+
+            if (entered)
+                end_edit();
+
             settle_edit();
             invalidate();
             return used;
@@ -1036,10 +1218,12 @@ namespace chrome
                 return true;
             }
 
-            if (field_of(item)->type == field_type::boolean)
+            const field_type type = field_of(item)->type;
+
+            if (type == field_type::boolean)
                 toggle_box(item);
-            else if (key != k_key_space)
-                start_edit(m_current, std::min(m_cell, cell_count(field_of(item)->type) - 1));
+            else if (key != k_key_space || type == field_type::choice)
+                start_edit(m_current, std::min(m_cell, cell_count(type) - 1));
 
             return true;
         }
@@ -1080,10 +1264,12 @@ namespace chrome
 
     bool property_grid::animate(std::uint64_t now_ms) noexcept
     {
-        if (!m_editing)
+        if (!animating())
             return false;
 
         (void)m_inner.animate(now_ms);
+        // A list that has no area left, such as after the edit ended, is not skipped.
+        (void)m_choice.animate(now_ms);
 
         if (m_inner.take_dirty())
             invalidate();
@@ -1241,6 +1427,47 @@ namespace chrome
                 double value = 0.0;
                 std::int32_t text_left = cell.x + draw::px(6);
 
+                if (field.type == field_type::choice || field.type == field_type::text)
+                {
+                    char shown[256];
+                    shown[0] = '\0';
+                    std::int32_t room = cell.width - draw::px(10);
+
+                    if (field.type == field_type::text)
+                    {
+                        (void)read_text(row{item.group, item.field}, shown, sizeof(shown));
+
+                        // Line breaks and tabs show as blanks.
+                        for (char* at_char = shown; *at_char != '\0'; ++at_char)
+                        {
+                            if (static_cast<unsigned char>(*at_char) < 0x20)
+                                *at_char = ' ';
+                        }
+                    }
+                    else if (read_cell(row{item.group, item.field}, c, value))
+                    {
+                        const auto chosen = static_cast<std::uint32_t>(value);
+
+                        if (chosen < field.choice_count)
+                            std::snprintf(shown, sizeof(shown), "%s", field.choices[chosen]);
+                        else
+                            std::snprintf(shown, sizeof(shown), "%u", chosen);
+
+                        // The arrow that says there is a list.
+                        const float cx = static_cast<float>(cell.x + cell.width - draw::px(10));
+                        const float cy = static_cast<float>(cell.y) + static_cast<float>(cell.height) * 0.5f;
+                        const float half = static_cast<float>(draw::px(4));
+                        const draw::point chevron[3] = {
+                            {cx - half, cy - half * 0.5f}, {cx, cy + half * 0.5f}, {cx + half, cy - half * 0.5f}};
+                        draw::polyline(dc, chevron, 3, dim, 1.5f);
+                        room -= draw::px(16);
+                    }
+
+                    draw::text(dc, {text_left, cell.y, std::max(room, 0), cell.height}, shown, read_only ? dim : ink,
+                        draw::text_ellipsis);
+                    continue;
+                }
+
                 // Three cells carry the letter of their axis.
                 if (cells == 3)
                 {
@@ -1271,7 +1498,10 @@ namespace chrome
         if (m_show_rule)
             draw::fill(dc, {split, box.y, 1, box.height}, rule);
 
-        if (m_editing)
+        // The list of a choice is painted over everything, by paint_overlay.
+        if (edit_type() == field_type::choice)
+            m_choice.paint(dc);
+        else if (m_editing)
             m_inner.paint(dc);
 
         if (bar > 0)
