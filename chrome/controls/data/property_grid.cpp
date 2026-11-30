@@ -599,6 +599,11 @@ namespace chrome
             editor_of(edit_type()).set_area(cell_rect(m_edit_row, m_edit_cell));
     }
 
+    std::int32_t property_grid::content_height() const noexcept
+    {
+        return static_cast<std::int32_t>(m_row_count) * draw::px(k_row_height) + 2 * draw::px(1);
+    }
+
     control_size property_grid::preferred_size(void* dc) const noexcept
     {
         return preferred_size_in(dc, 0);

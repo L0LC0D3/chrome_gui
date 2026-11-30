@@ -58,6 +58,9 @@ namespace chrome
         property_grid& set_width(std::int32_t width) noexcept { m_width = width; return *this; }
         // How many rows show at once, 1 to 64.
         property_grid& set_rows(std::uint32_t rows) noexcept;
+        // The height at which every row of the groups as they are folded now shows without scrolling, in pixels. For an
+        // owner that gives the grid all of it and scrolls itself.
+        [[nodiscard]] std::int32_t content_height() const noexcept;
         // Where the line between names and values is, as a part of the width from 0.2 to 0.8.
         property_grid& set_split(float split) noexcept;
         property_grid& set_read_only(bool read_only) noexcept;
