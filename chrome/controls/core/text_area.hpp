@@ -108,6 +108,9 @@ namespace chrome
         [[nodiscard]] const wchar_t* wide_text() const noexcept { return m_text; }
         [[nodiscard]] std::int32_t length() const noexcept { return m_length; }
         [[nodiscard]] const char* name() const noexcept { return m_name != nullptr ? m_name : m_placeholder; }
+        // Whether the area takes the undo and redo keys for its own history, which it does by default. Off for an area whose
+        // text belongs to something with a history of its own, such as a field of a document.
+        text_area& set_own_undo(bool own) noexcept { m_own_undo = own; return *this; }
         [[nodiscard]] bool read_only() const noexcept { return m_read_only; }
         // The lines of the text as it was typed, not as it is wrapped.
         [[nodiscard]] std::int32_t line_count() const noexcept;
@@ -130,6 +133,9 @@ namespace chrome
         bool paste() noexcept;
         bool undo() noexcept;
         bool redo() noexcept;
+        // Whether there is a step of the control's own history to take back, or to bring back.
+        [[nodiscard]] bool can_undo() const noexcept { return m_undo_count != 0; }
+        [[nodiscard]] bool can_redo() const noexcept { return m_redo_count != 0; }
         // Types text at the caret, over the selection. Line breaks are '\n'. The length limit and the history apply.
         bool insert(const wchar_t* text, std::int32_t length) noexcept;
         bool erase_selection() noexcept;
@@ -240,6 +246,7 @@ namespace chrome
         const char* m_placeholder{nullptr};
         const char* m_name{nullptr};
         bool m_read_only{false};
+        bool m_own_undo{true};
         bool m_wrap{true};
         bool m_numbers{false};
         bool m_tab_inserts{false};
