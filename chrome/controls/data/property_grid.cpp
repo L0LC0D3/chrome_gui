@@ -88,9 +88,10 @@ namespace chrome
         item.count = count;
         item.base = base;
         item.expanded = expanded;
+        const auto added = static_cast<std::int32_t>(m_group_count++);
         rebuild();
         invalidate();
-        return static_cast<std::int32_t>(m_group_count++);
+        return added;
     }
 
 
