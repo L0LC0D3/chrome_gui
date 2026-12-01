@@ -103,6 +103,8 @@ namespace chrome
         m_group_count = 0;
         m_current = k_none;
         m_first = 0;
+        m_switch_field = k_none;
+        std::memset(m_mixed, 0, sizeof(m_mixed));
         rebuild();
         invalidate();
         return *this;
@@ -156,6 +158,53 @@ namespace chrome
         return *this;
     }
 
+    property_grid& property_grid::set_switch(std::int32_t field) noexcept
+    {
+        if (m_switch_field != field)
+        {
+            m_switch_field = field;
+            rebuild();
+            invalidate();
+        }
+
+        return *this;
+    }
+
+    property_grid& property_grid::set_mixed(std::uint32_t field, bool mixed) noexcept
+    {
+        if (field < 64 && m_mixed[field] != mixed)
+        {
+            m_mixed[field] = mixed;
+            rebuild();
+            invalidate();
+        }
+
+        return *this;
+    }
+
+    bool property_grid::is_mixed(std::uint32_t field) const noexcept
+    {
+        return field < 64 && m_mixed[field];
+    }
+
+    dock_rect property_grid::switch_rect(const dock_rect& line) const noexcept
+    {
+        const std::int32_t side = draw::px(k_box);
+        return {line.x + line.width - draw::px(k_padding) - side, line.y + (line.height - side) / 2, side, side};
+    }
+
+    void property_grid::toggle_switch(std::uint32_t group) noexcept
+    {
+        if (m_read_only || m_switch_field < 0 || group >= m_group_count || m_groups[group].base == nullptr)
+            return;
+
+        const field_desc& field = m_groups[group].fields[m_switch_field];
+        unsigned char bytes[k_max_field_bytes]{};
+        std::memcpy(bytes, static_cast<const unsigned char*>(m_groups[group].base) + field.offset, field_size(field.type));
+        bytes[0] = bytes[0] != 0 ? 0 : 1;
+        send({static_cast<std::uint16_t>(group), static_cast<std::int16_t>(m_switch_field)}, bytes, true);
+    }
+
     std::int32_t property_grid::current_group() const noexcept
     {
         return m_current >= 0 && m_current < static_cast<std::int32_t>(m_row_count) ? m_rows[m_current].group : k_none;
@@ -179,7 +228,12 @@ namespace chrome
                 continue;
 
             for (std::uint32_t f = 0; f < m_groups[g].count && m_row_count < k_max_rows; ++f)
+            {
+                if (m_switch_field >= 0 && f == static_cast<std::uint32_t>(m_switch_field))
+                    continue;
+
                 m_rows[m_row_count++] = {static_cast<std::uint16_t>(g), static_cast<std::int16_t>(f)};
+            }
         }
 
         if (m_current >= static_cast<std::int32_t>(m_row_count))
@@ -944,7 +998,11 @@ namespace chrome
 
         if (item.field < 0)
         {
-            toggle_group(item.group);
+            if (m_switch_field >= 0 && contains(switch_rect(row_rect(index)), x, y))
+                toggle_switch(item.group);
+            else
+                toggle_group(item.group);
+
             return;
         }
 
@@ -1357,9 +1415,37 @@ namespace chrome
                     draw::polyline(dc, right, 3, dim, 1.5f);
                 }
 
+                const bool switched = m_switch_field >= 0;
                 const std::int32_t text_left = line.x + padding + draw::px(k_indent);
-                draw::text(dc, {text_left, line.y, std::max(line.x + line.width - text_left - padding, 0), line.height}, m_groups[item.group].name, ink,
+                const std::int32_t text_right = switched ? switch_rect(line).x - padding : line.x + line.width - padding;
+                draw::text(dc, {text_left, line.y, std::max(text_right - text_left, 0), line.height}, m_groups[item.group].name, ink,
                     draw::text_bold | draw::text_ellipsis);
+
+                if (switched)
+                {
+                    const dock_rect box = switch_rect(line);
+                    const bool mixed = m_switch_field < 64 && m_mixed[m_switch_field];
+                    const unsigned char* at = m_groups[item.group].base != nullptr
+                        ? static_cast<const unsigned char*>(m_groups[item.group].base) + m_groups[item.group].fields[m_switch_field].offset
+                        : nullptr;
+                    const bool on = !mixed && at != nullptr && at[0] != 0;
+                    std::uint32_t box_face = on ? colours.accent : cell_face;
+                    std::uint32_t box_edge = blend_colour(colours.title, black, 0.5f);
+
+                    if (read_only)
+                    {
+                        box_face = on ? blend_colour(colours.accent, face, 0.55f) : face;
+                        box_edge = blend_colour(face, black, 0.2f);
+                    }
+
+                    draw::rounded(dc, box, 3, box_face, box_edge);
+
+                    if (on)
+                        draw::icon(dc, icon_kind::check, box, white);
+                    else if (mixed)
+                        draw::text(dc, box, "\xE2\x80\x94", dim, draw::text_center);
+                }
+
                 continue;
             }
 
@@ -1385,7 +1471,8 @@ namespace chrome
             if (field.type == field_type::boolean)
             {
                 const dock_rect check = cell_rect(index, 0);
-                const bool on = at != nullptr && at[0] != 0;
+                const bool mixed = item.field >= 0 && item.field < 64 && m_mixed[item.field];
+                const bool on = !mixed && at != nullptr && at[0] != 0;
                 const bool over = hot() && !read_only && index == m_hover_row;
                 std::uint32_t box_face = on ? colours.accent : cell_face;
                 std::uint32_t box_edge = over ? colours.accent : blend_colour(colours.title, black, 0.5f);
@@ -1400,6 +1487,22 @@ namespace chrome
 
                 if (on)
                     draw::icon(dc, icon_kind::check, check, white);
+                else if (mixed)
+                    draw::text(dc, check, "\xE2\x80\x94", dim, draw::text_center);
+
+                continue;
+            }
+
+            if (item.field >= 0 && item.field < 64 && m_mixed[item.field])
+            {
+                const std::uint32_t cells = cell_count(field.type);
+
+                for (std::uint32_t c = 0; c < cells; ++c)
+                {
+                    const dock_rect cell = cell_rect(index, c);
+                    draw::rounded(dc, cell, k_cell_radius, cell_face, blend_colour(face, black, 0.25f));
+                    draw::text(dc, cell, "\xE2\x80\x94", dim, draw::text_center);
+                }
 
                 continue;
             }

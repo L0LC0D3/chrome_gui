@@ -80,6 +80,11 @@ namespace chrome
         [[nodiscard]] bool read_only() const noexcept { return m_read_only; }
         [[nodiscard]] bool is_expanded(std::uint32_t group) const noexcept { return group < m_group_count && m_groups[group].expanded; }
         property_grid& set_expanded(std::uint32_t group, bool expanded) noexcept;
+        // A boolean field drawn as a box on the group header instead of a row. k_none for none.
+        property_grid& set_switch(std::int32_t field) noexcept;
+        // The field shows a dash, because the objects behind it do not agree. The value underneath is still the base.
+        property_grid& set_mixed(std::uint32_t field, bool mixed) noexcept;
+        [[nodiscard]] bool is_mixed(std::uint32_t field) const noexcept;
         // A cell is being edited with the keyboard.
         [[nodiscard]] bool editing() const noexcept { return m_editing; }
         // The field the grid is on, or k_none, and its group.
@@ -160,6 +165,8 @@ namespace chrome
         [[nodiscard]] std::int32_t split_x() const noexcept;
         // The rectangle of a row on show, and of one of its cells. A colour has its swatch first, which is not a cell.
         [[nodiscard]] dock_rect row_rect(std::int32_t row_index) const noexcept;
+        [[nodiscard]] dock_rect switch_rect(const dock_rect& line) const noexcept;
+        void toggle_switch(std::uint32_t group) noexcept;
         [[nodiscard]] dock_rect cell_rect(std::int32_t row_index, std::uint32_t cell) const noexcept;
         [[nodiscard]] dock_rect swatch_rect(std::int32_t row_index) const noexcept;
         [[nodiscard]] std::int32_t cell_at(std::int32_t row_index, std::int32_t x, std::int32_t y) const noexcept;
@@ -214,6 +221,8 @@ namespace chrome
         float m_split{0.42f};
         bool m_read_only{false};
         bool m_show_rule{true};
+        std::int32_t m_switch_field{k_none};
+        bool m_mixed[64]{};
 
         std::int32_t m_first{0};
         std::int32_t m_hover_row{k_none};

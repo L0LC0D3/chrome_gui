@@ -43,6 +43,8 @@ namespace chrome
         // The room for the label at 96 dpi, outside the width of the field.
         number_field& set_label_width(std::int32_t width) noexcept;
         number_field& set_placeholder(const char* text) noexcept { text_field::set_placeholder(text); return *this; }
+        // Shows a dash instead of the number, until the field is edited or set_mixed(false).
+        number_field& set_mixed(bool mixed) noexcept;
         number_field& set_name(const char* name) noexcept { text_field::set_name(name); return *this; }
         number_field& set_tooltip(const char* text) noexcept { text_field::set_tooltip(text); return *this; }
         number_field& set_read_only(bool read_only) noexcept { text_field::set_read_only(read_only); return *this; }
@@ -96,6 +98,7 @@ namespace chrome
         double m_step{1.0};
         std::int32_t m_decimals{0};
         bool m_buttons{true};
+        bool m_mixed{false};
         const char* m_label{nullptr};
         std::int32_t m_label_width{90};
         bool m_scrubbing{false};

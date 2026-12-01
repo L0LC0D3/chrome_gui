@@ -33,9 +33,28 @@ namespace chrome
 
     void number_field::show() noexcept
     {
+        if (m_mixed && !focused())
+        {
+            text_field::set_text("\xE2\x80\x94");
+            return;
+        }
+
         char text[64]{};
         std::snprintf(text, sizeof(text), "%.*f", m_decimals, m_value);
         text_field::set_text(text);
+    }
+
+    number_field& number_field::set_mixed(bool mixed) noexcept
+    {
+        if (m_mixed == mixed)
+            return *this;
+
+        m_mixed = mixed;
+
+        if (!focused() || !mixed)
+            show();
+
+        return *this;
     }
 
     bool number_field::apply(double value, bool notify) noexcept
