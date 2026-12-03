@@ -6,6 +6,7 @@
 #include <chrome/controls/core/draw.hpp>
 #include <chrome/controls/core/text_field.hpp>
 #include <chrome/theme.hpp>
+#include <chrome/window_title.hpp>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -342,8 +343,9 @@ namespace chrome
         (void)p.set.add(p.ok);
         (void)p.set.add(p.cancel);
 
-        wchar_t wide_title[96]{};
+        wchar_t wide_title[128]{};
         MultiByteToWideChar(CP_UTF8, 0, title != nullptr ? title : "", -1, wide_title, 96);
+        append_window_title_tail(wide_title, 128);
 
         const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
         RECT frame{0, 0, draw::px(k_client_width), draw::px(k_client_height)};
