@@ -93,6 +93,7 @@ namespace chrome
         m_heading[18] = "Asset reference and path field";
         m_heading[19] = "Node graph";
         m_heading[20] = "Proportion bars";
+        m_heading[21] = "Array field";
 
         add_list(0).set_name("Scenes").set_items(k_scenes, static_cast<std::uint32_t>(std::size(k_scenes))).set_rows(6).set_tooltip("A single list: click selects, double click or Enter activates");
         add_list(0).set_name("Scenes (multi)").set_items(k_scenes, static_cast<std::uint32_t>(std::size(k_scenes))).set_rows(6)
@@ -127,6 +128,7 @@ namespace chrome
         fill_asset_fields();
         fill_graph();
         fill_proportion();
+        fill_arrays();
 
         for (std::uint32_t s = 0; s < k_max_sections; ++s)
             m_root.add(m_sections[s]);
@@ -180,6 +182,10 @@ namespace chrome
 
         for (proportion_bar& item : m_proportion)
             m_sections[20].add(item);
+
+        // Only the arrays are laid out by the section; their values are put in the rows after.
+        for (array_field& item : m_arrays)
+            m_sections[21].add(item);
 
         for (std::uint32_t i = 0; i < m_list_count; ++i)
             m_sections[m_section_of[i]].add(m_lists[i]);
@@ -798,6 +804,169 @@ namespace chrome
         m_asset_fields[3].set_tooltip("The path is of a file that is not there, so it shows in red");
         m_asset_fields[4].set_label("Disabled").set_path("Assets/Textures/locked.png");
         m_asset_fields[4].set_enabled(false);
+    }
+
+    void data_controls_panel::fill_arrays() noexcept
+    {
+        m_arrays[0].set_title("Materials").set_count(3).set_labels(&data_controls_panel::material_label, this).set_label_width(110).set_width(420)
+            .set_tooltip("A fixed size: the model decides how many there are. Click the header, or Enter, to fold it");
+        m_arrays[1].set_title("Waypoints").set_resizable(true).set_reorderable(true).set_label_width(110).set_width(420)
+            .set_tooltip("+ adds after the chosen row, - removes it. Drag a handle, or Alt+Up and Alt+Down, to reorder");
+        m_arrays[2].set_title("Bones").set_count(k_bones).set_labels(&data_controls_panel::bone_label, this).set_label_width(110).set_width(420)
+            .set_tooltip("More than four elements, so it starts folded until it is opened");
+
+        for (array_field& item : m_arrays)
+        {
+            item.set_on_change(&data_controls_panel::array_changed, this).set_on_toggle(&data_controls_panel::array_toggled, this);
+            const bool added = m_set.add(item);
+            (void)added;
+        }
+
+        // The values come after the arrays in the set, so they are painted over the rows and take their own clicks.
+        const char* materials[3] = {"Materials/painted_metal.mat", "Materials/glass_clear.mat", ""};
+
+        for (std::uint32_t i = 0; i < 3; ++i)
+        {
+            m_array_materials[i].set_label(nullptr).set_label_width(0).set_prompt("None (Material)").set_icon(icon_kind::stack).set_path(materials[i]);
+            m_array_materials[i].set_on_change(&data_controls_panel::asset_changed, this).set_on_browse(&data_controls_panel::asset_browse, this);
+            const bool added = m_set.add(m_array_materials[i]);
+            (void)added;
+        }
+
+        for (std::uint32_t i = 0; i < k_max_waypoints; ++i)
+        {
+            m_array_waypoints[i].set_range(-100.0, 100.0).set_decimals(1).set_step(0.5).set_name("Waypoint")
+                .set_on_change(&data_controls_panel::waypoint_changed, this);
+            const bool added = m_set.add(m_array_waypoints[i]);
+            (void)added;
+        }
+
+        for (std::uint32_t i = 0; i < k_bones; ++i)
+        {
+            m_array_bones[i].set_range(0.0, 10.0).set_decimals(2).set_value(0.25 + 0.15 * static_cast<double>(i)).set_name("Bone length");
+            const bool added = m_set.add(m_array_bones[i]);
+            (void)added;
+        }
+
+        const float start[3] = {0.0f, 12.5f, 40.0f};
+
+        for (std::uint32_t i = 0; i < 3; ++i)
+            m_waypoints[i] = start[i];
+
+        m_waypoint_count = 3;
+        show_waypoints();
+    }
+
+    void data_controls_panel::show_waypoints() noexcept
+    {
+        m_arrays[1].set_count(m_waypoint_count);
+
+        for (std::uint32_t i = 0; i < m_waypoint_count; ++i)
+            m_array_waypoints[i].set_value(m_waypoints[i]);
+    }
+
+    void data_controls_panel::place_array_values() noexcept
+    {
+        const auto place = []<class value_control, std::size_t capacity>(const array_field& owner, value_control (&values)[capacity]) noexcept {
+            for (std::uint32_t i = 0; i < capacity; ++i)
+            {
+                const bool shown = owner.is_open() && i < owner.count() && owner.area().width > 0;
+                values[i].set_visible(shown);
+
+                if (shown)
+                    values[i].set_area(owner.value_area(i));
+            }
+        };
+
+        place(m_arrays[0], m_array_materials);
+        place(m_arrays[1], m_array_waypoints);
+        place(m_arrays[2], m_array_bones);
+    }
+
+    const char* data_controls_panel::material_label(void*, std::uint32_t index) noexcept
+    {
+        const char* names[3] = {"Body", "Glass", "Trim"};
+        return index < 3 ? names[index] : nullptr;
+    }
+
+    const char* data_controls_panel::bone_label(void*, std::uint32_t index) noexcept
+    {
+        const char* names[k_bones] = {"Hips", "Spine", "Chest", "Neck", "Head", "Shoulder", "Upper arm", "Forearm", "Hand"};
+        return index < k_bones ? names[index] : nullptr;
+    }
+
+    void data_controls_panel::array_changed(void* user, array_field& source, const array_change& change) noexcept
+    {
+        auto& self = *static_cast<data_controls_panel*>(user);
+
+        if (&source != &self.m_arrays[1])
+            return;
+
+        float* items = self.m_waypoints;
+        std::uint32_t& count = self.m_waypoint_count;
+
+        if (change.action == array_action::add)
+        {
+            if (count >= k_max_waypoints || change.index > count)
+            {
+                std::snprintf(self.m_status, sizeof(self.m_status), "Waypoints: full at %u", k_max_waypoints);
+                self.m_has_status = true;
+                return;
+            }
+
+            for (std::uint32_t i = count; i > change.index; --i)
+                items[i] = items[i - 1];
+
+            // A new waypoint starts where the one before it is.
+            items[change.index] = change.index > 0 ? items[change.index - 1] : 0.0f;
+            ++count;
+            std::snprintf(self.m_status, sizeof(self.m_status), "Waypoints: added at %u", change.index);
+        }
+        else if (change.action == array_action::remove && change.index < count)
+        {
+            for (std::uint32_t i = change.index; i + 1 < count; ++i)
+                items[i] = items[i + 1];
+
+            --count;
+            std::snprintf(self.m_status, sizeof(self.m_status), "Waypoints: removed %u", change.index);
+        }
+        else if (change.action == array_action::move && change.index < count && change.to < count)
+        {
+            const float moved = items[change.index];
+
+            if (change.to > change.index)
+            {
+                for (std::uint32_t i = change.index; i < change.to; ++i)
+                    items[i] = items[i + 1];
+            }
+            else
+            {
+                for (std::uint32_t i = change.index; i > change.to; --i)
+                    items[i] = items[i - 1];
+            }
+
+            items[change.to] = moved;
+            std::snprintf(self.m_status, sizeof(self.m_status), "Waypoints: moved %u to %u", change.index, change.to);
+        }
+
+        self.m_has_status = true;
+        self.show_waypoints();
+    }
+
+    void data_controls_panel::array_toggled(void* user, array_field& source) noexcept
+    {
+        auto& self = *static_cast<data_controls_panel*>(user);
+        std::snprintf(self.m_status, sizeof(self.m_status), "%s: %s", source.name(), source.is_open() ? "opened" : "folded");
+        self.m_has_status = true;
+    }
+
+    void data_controls_panel::waypoint_changed(void* user, number_field& source) noexcept
+    {
+        auto& self = *static_cast<data_controls_panel*>(user);
+        const auto index = static_cast<std::uint32_t>(&source - self.m_array_waypoints);
+
+        if (index < self.m_waypoint_count)
+            self.m_waypoints[index] = static_cast<float>(source.value());
     }
 
     void data_controls_panel::fill_proportion() noexcept
@@ -2325,6 +2494,7 @@ namespace chrome
         m_pane_b2.set_padding(draw::px(8)).set_gap(draw::px(6));
         m_split_outer.arrange(dc);
         m_split_inner.arrange(dc);
+        place_array_values();
 
         for (std::uint32_t s = 0; s < k_max_sections && m_heading[s] != nullptr; ++s)
             m_heading_y[s] = m_sections[s].area().y;

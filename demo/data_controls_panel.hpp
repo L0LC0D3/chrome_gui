@@ -17,6 +17,7 @@
 #include <chrome/controls/core/text_area.hpp>
 #include <chrome/controls/core/text_field.hpp>
 #include <chrome/controls/property/angle_dial.hpp>
+#include <chrome/controls/property/array_field.hpp>
 #include <chrome/controls/property/asset_field.hpp>
 #include <chrome/controls/property/option_field.hpp>
 #include <chrome/controls/property/range_slider.hpp>
@@ -89,7 +90,10 @@ namespace chrome
         [[nodiscard]] drop_effect on_drop(const drag_event& event) noexcept override;
 
     private:
-        static constexpr std::uint32_t k_max_sections = 21;
+        static constexpr std::uint32_t k_max_sections = 22;
+        // The most waypoints the resizable array of the demo holds.
+        static constexpr std::uint32_t k_max_waypoints = 12;
+        static constexpr std::uint32_t k_bones = 9;
         static constexpr std::uint32_t k_max_lists = 8;
         // The rows of the long list are named as they are asked for, in a ring of buffers, so none are kept for the rest.
         static constexpr std::uint32_t k_name_ring = 128;
@@ -126,6 +130,17 @@ namespace chrome
         void fill_graph() noexcept;
         // The proportion bars demo: three bars with the parts of a frame, which the buttons shuffle, push over the budget and drill into.
         void fill_proportion() noexcept;
+        // The array demo: materials of a fixed size, waypoints that can be added, removed and reordered, and bones that start
+        // folded since there are more than four.
+        void fill_arrays() noexcept;
+        // Puts the values of the arrays in their rows, once the arrays have their places.
+        void place_array_values() noexcept;
+        void show_waypoints() noexcept;
+        static const char* material_label(void* user, std::uint32_t index) noexcept;
+        static const char* bone_label(void* user, std::uint32_t index) noexcept;
+        static void array_changed(void* user, array_field& source, const array_change& change) noexcept;
+        static void array_toggled(void* user, array_field& source) noexcept;
+        static void waypoint_changed(void* user, number_field& source) noexcept;
         void load_proportion() noexcept;
         static void proportion_picked(void* user, proportion_bar& source, std::uint32_t id) noexcept;
         static void proportion_activated(void* user, proportion_bar& source, std::uint32_t id) noexcept;
@@ -288,6 +303,12 @@ namespace chrome
         button m_proportion_buttons[3]{};
         std::uint32_t m_proportion_seed{1};
         bool m_proportion_over{false};
+        array_field m_arrays[3]{};
+        asset_field m_array_materials[3]{};
+        number_field m_array_waypoints[k_max_waypoints]{};
+        number_field m_array_bones[k_bones]{};
+        float m_waypoints[k_max_waypoints]{};
+        std::uint32_t m_waypoint_count{0};
         bool m_proportion_drilled{false};
         std::uint32_t m_graph_demo{0};
         std::uint32_t m_graph_kind{0};
