@@ -37,6 +37,8 @@ namespace chrome::draw
 
         void disc(float centre_x, float centre_y, float radius, std::uint32_t face, std::uint32_t edge, float edge_width) noexcept;
         void polyline(const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept;
+        // A filled shape of up to 64 points.
+        void polygon(const point* points, std::uint32_t count, std::uint32_t colour) noexcept;
         // Puts the layer on the dc now. Done once.
         void flush() noexcept;
 
