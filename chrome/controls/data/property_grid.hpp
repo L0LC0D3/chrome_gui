@@ -5,6 +5,8 @@
 #include <chrome/controls/core/dropdown.hpp>
 #include <chrome/controls/core/number_field.hpp>
 #include <chrome/controls/core/text_field.hpp>
+#include <chrome/controls/property/color_picker.hpp>
+#include <chrome/controls/property/color_swatch.hpp>
 
 #include <cstdint>
 
@@ -12,8 +14,9 @@ namespace chrome
 {
     // Name and value rows for the fields of components, driven by the editor's reflection: a group is a component's name
     // over one row for each of its field_desc, and the row shows the field in a form that fits its type. A float or an
-    // integer is one cell, a boolean is a box, and a vec3, a quaternion (as euler degrees) and a colour are three cells,
-    // the colour with a swatch. A choice is one cell that opens a list of its names, and a text one cell that opens a text
+    // integer is one cell, a boolean is a box, and a vec3 and a quaternion (as euler degrees) are three cells. A colour is
+    // a bar, as Unity's colour field is, that opens a colour picker; one stored as linear light (field_desc::linear) is
+    // shown and picked as a display shows it. A choice is one cell that opens a list of its names, and a text one cell that opens a text
     // field; a text that the field cannot hold as it is (longer than it takes, or with line breaks or tabs) is shown and
     // not edited. A row's name takes the left of the grid and its value the right, and the line between them
     // can be dragged. The values are read from memory on every paint, so the grid shows what is there.
@@ -89,6 +92,9 @@ namespace chrome
         // Leaves out the frame and the darker face, so the rows lie on what is under the grid, such as a section of an
         // inspector. Off by default.
         property_grid& set_flat(bool flat) noexcept { m_flat = flat; return *this; }
+        // The area a list or the colour picker of an edit stays inside, such as the panel, in the coordinates of the
+        // controls. Empty, the default, keeps a list inside the grid and lets the picker open downward.
+        property_grid& set_overlay_bounds(const dock_rect& bounds) noexcept { m_overlay_bounds = bounds; return *this; }
         // The field of the row under a point, such as for a menu of that field. false over a group's bar, an empty part or
         // outside the grid.
         [[nodiscard]] bool field_at(std::int32_t x, std::int32_t y, std::uint32_t& group, std::uint32_t& field) const noexcept;
@@ -110,12 +116,19 @@ namespace chrome
         [[nodiscard]] bool takes_wheel() const noexcept override { return true; }
         [[nodiscard]] mouse_cursor cursor_at(std::int32_t x, std::int32_t y) const noexcept override;
         // The caret of an edit blinks, and the list of a choice grows and shrinks.
-        [[nodiscard]] bool animating() const noexcept override { return m_editing || m_choice.animating(); }
+        [[nodiscard]] bool animating() const noexcept override { return m_editing || m_choice.animating() || m_swatch.animating(); }
         bool animate(std::uint64_t now_ms) noexcept override;
         // The list of a choice.
-        [[nodiscard]] bool overlay_open() const noexcept override { return m_choice.overlay_open(); }
-        [[nodiscard]] dock_rect overlay_area() const noexcept override { return m_choice.overlay_area(); }
-        void paint_overlay(void* dc) const noexcept override { m_choice.paint_overlay(dc); }
+        [[nodiscard]] bool overlay_open() const noexcept override { return m_choice.overlay_open() || m_swatch.overlay_open(); }
+        [[nodiscard]] dock_rect overlay_area() const noexcept override
+        {
+            return m_swatch.overlay_open() ? m_swatch.overlay_area() : m_choice.overlay_area();
+        }
+        void paint_overlay(void* dc) const noexcept override
+        {
+            m_choice.paint_overlay(dc);
+            m_swatch.paint_overlay(dc);
+        }
 
     protected:
         void on_press(std::int32_t x, std::int32_t y) noexcept override;
@@ -175,12 +188,11 @@ namespace chrome
         [[nodiscard]] std::int32_t row_at(std::int32_t y) const noexcept;
         // The x of the line between names and values.
         [[nodiscard]] std::int32_t split_x() const noexcept;
-        // The rectangle of a row on show, and of one of its cells. A colour has its swatch first, which is not a cell.
+        // The rectangle of a row on show, and of one of its cells. A colour is one cell, its bar.
         [[nodiscard]] dock_rect row_rect(std::int32_t row_index) const noexcept;
         [[nodiscard]] dock_rect switch_rect(const dock_rect& line) const noexcept;
         void toggle_switch(std::uint32_t group) noexcept;
         [[nodiscard]] dock_rect cell_rect(std::int32_t row_index, std::uint32_t cell) const noexcept;
-        [[nodiscard]] dock_rect swatch_rect(std::int32_t row_index) const noexcept;
         [[nodiscard]] std::int32_t cell_at(std::int32_t row_index, std::int32_t x, std::int32_t y) const noexcept;
         void set_first(std::int32_t first) noexcept;
         void reveal_row(std::int32_t row_index) noexcept;
@@ -216,6 +228,12 @@ namespace chrome
         // The next cell that can be edited, in the direction, or false at the end.
         [[nodiscard]] bool next_cell(std::int32_t direction, std::int32_t& row_index, std::uint32_t& cell) const noexcept;
         static void editor_changed(void* user, number_field& source) noexcept;
+        static void swatch_changed(void* user, color_swatch& source) noexcept;
+        // A stored colour as the bar and the picker show it, and back.
+        [[nodiscard]] static color_rgba display_colour(const field_desc& field, const float (&stored)[3]) noexcept;
+        static void stored_colour(const field_desc& field, const color_rgba& shown, float (&out)[3]) noexcept;
+        // Whether a point is on the open list of a choice or the open picker of a colour.
+        [[nodiscard]] bool on_overlay(std::int32_t x, std::int32_t y) const noexcept;
         static void choice_changed(void* user, dropdown& source) noexcept;
         static bool text_acted(void* user, text_field& source, text_action action) noexcept;
 
@@ -261,6 +279,12 @@ namespace chrome
         number_field m_editor;
         dropdown m_choice;
         text_field m_text;
+        // A colour is a bar that opens the picker, as a colour swatch does: the swatch is the editor of a colour row.
+        color_swatch m_swatch;
+        color_picker m_picker;
+        dock_rect m_overlay_bounds{};
+        // The colour being picked changed the field since the edit began.
+        bool m_picked{false};
         // What the text of an edit was before it.
         char m_text_before[k_max_field_text]{};
         bool m_editing{false};

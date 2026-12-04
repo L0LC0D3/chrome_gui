@@ -71,6 +71,8 @@ namespace chrome
         std::uint32_t choice_count{0};
         // A text: how to get at it, which has to stay.
         const text_access* access{nullptr};
+        // A colour: stored as linear light, and shown and picked as a display shows it. Otherwise it is stored as shown.
+        bool linear{false};
     };
 
     [[nodiscard]] constexpr field_desc make_field(const char* name, field_type type, std::size_t offset) noexcept
@@ -83,6 +85,12 @@ namespace chrome
     {
         static_assert(N <= 32);
         return {name, field_type::choice, static_cast<std::uint32_t>(offset), names, static_cast<std::uint32_t>(N)};
+    }
+
+    // A colour of three floats. linear says it is stored as linear light, such as the colour of a light.
+    [[nodiscard]] constexpr field_desc make_color_field(const char* name, std::size_t offset, bool linear) noexcept
+    {
+        return {name, field_type::color3, static_cast<std::uint32_t>(offset), nullptr, 0, nullptr, linear};
     }
 
     [[nodiscard]] constexpr field_desc make_text_field(const char* name, std::size_t offset, const text_access& access) noexcept
