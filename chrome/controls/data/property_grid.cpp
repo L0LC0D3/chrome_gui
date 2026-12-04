@@ -394,9 +394,12 @@ namespace chrome
         return length < capacity;
     }
 
-    double property_grid::step_of(field_type type) noexcept
+    double property_grid::step_of(const field_desc& field) noexcept
     {
-        switch (type)
+        if (field.degrees)
+            return 0.5;
+
+        switch (field.type)
         {
         case field_type::u32:
             return 1.0;
@@ -412,9 +415,12 @@ namespace chrome
         }
     }
 
-    std::int32_t property_grid::decimals_of(field_type type) noexcept
+    std::int32_t property_grid::decimals_of(const field_desc& field) noexcept
     {
-        switch (type)
+        if (field.degrees)
+            return 2;
+
+        switch (field.type)
         {
         case field_type::u32:
             return 0;
@@ -443,7 +449,7 @@ namespace chrome
         {
             float v = 0.0f;
             std::memcpy(&v, at, sizeof(v));
-            value = v;
+            value = field->degrees ? static_cast<double>(v) * k_rad_to_deg : v;
             return true;
         }
 
@@ -507,7 +513,8 @@ namespace chrome
         {
         case field_type::f32:
         {
-            const float v = static_cast<float>(std::clamp(value, -1.0e9, 1.0e9));
+            const float v = field->degrees ? static_cast<float>(std::clamp(value, -36000.0, 36000.0) * k_deg_to_rad)
+                                           : static_cast<float>(std::clamp(value, -1.0e9, 1.0e9));
             std::memcpy(bytes, &v, sizeof(v));
             break;
         }
@@ -856,7 +863,7 @@ namespace chrome
         }
 
         if (is_number(field->type))
-            m_editor.set_step(step_of(field->type)).set_decimals(decimals_of(field->type)).set_value(value);
+            m_editor.set_step(step_of(*field)).set_decimals(decimals_of(*field)).set_value(value);
 
         m_edit_row = row_index;
         m_edit_cell = cell;
@@ -1218,7 +1225,7 @@ namespace chrome
                 return false;
 
             // A pixel is a step, ten times that with Shift and a tenth with Ctrl.
-            const double scale = step_of(field->type) * (shift_down() ? 10.0 : ctrl_down() ? 0.1 : 1.0);
+            const double scale = step_of(*field) * (shift_down() ? 10.0 : ctrl_down() ? 0.1 : 1.0);
             m_scrub_from = m_press_value + static_cast<double>(x - m_press_x) * scale;
             write_cell(item, m_press_cell, m_scrub_from, false);
             return true;
@@ -1735,7 +1742,7 @@ namespace chrome
                 if (field.type == field_type::u32)
                     std::snprintf(text, sizeof(text), "%.0f", value);
                 else
-                    std::snprintf(text, sizeof(text), field.type == field_type::quat ? "%.2f" : "%.3f", value);
+                    std::snprintf(text, sizeof(text), field.type == field_type::quat || field.degrees ? "%.2f" : "%.3f", value);
 
                 draw::text(dc, {text_left, cell.y, std::max(cell.x + cell.width - text_left - draw::px(4), 0), cell.height}, text, read_only ? dim : ink,
                     draw::text_ellipsis);

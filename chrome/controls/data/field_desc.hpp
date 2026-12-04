@@ -73,6 +73,8 @@ namespace chrome
         const text_access* access{nullptr};
         // A colour: stored as linear light, and shown and picked as a display shows it. Otherwise it is stored as shown.
         bool linear{false};
+        // A float: an angle stored in radians, and shown, typed and dragged in degrees.
+        bool degrees{false};
     };
 
     [[nodiscard]] constexpr field_desc make_field(const char* name, field_type type, std::size_t offset) noexcept
@@ -91,6 +93,12 @@ namespace chrome
     [[nodiscard]] constexpr field_desc make_color_field(const char* name, std::size_t offset, bool linear) noexcept
     {
         return {name, field_type::color3, static_cast<std::uint32_t>(offset), nullptr, 0, nullptr, linear};
+    }
+
+    // A float that is an angle in radians, which a grid shows in degrees.
+    [[nodiscard]] constexpr field_desc make_angle_field(const char* name, std::size_t offset) noexcept
+    {
+        return {name, field_type::f32, static_cast<std::uint32_t>(offset), nullptr, 0, nullptr, false, true};
     }
 
     [[nodiscard]] constexpr field_desc make_text_field(const char* name, std::size_t offset, const text_access& access) noexcept

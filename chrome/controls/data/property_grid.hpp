@@ -14,7 +14,8 @@ namespace chrome
 {
     // Name and value rows for the fields of components, driven by the editor's reflection: a group is a component's name
     // over one row for each of its field_desc, and the row shows the field in a form that fits its type. A float or an
-    // integer is one cell, a boolean is a box, and a vec3 and a quaternion (as euler degrees) are three cells. A colour is
+    // integer is one cell, an angle in radians (field_desc::degrees) shows in degrees, a boolean is a box, and a vec3 and a
+    // quaternion (as euler degrees) are three cells. A colour is
     // a bar, as Unity's colour field is, that opens a colour picker; one stored as linear light (field_desc::linear) is
     // shown and picked as a display shows it. A choice is one cell that opens a list of its names, and a text one cell that opens a text
     // field; a text that the field cannot hold as it is (longer than it takes, or with line breaks or tabs) is shown and
@@ -216,8 +217,8 @@ namespace chrome
         [[nodiscard]] bool read_cell(const row& item, std::uint32_t cell, double& value) const noexcept;
         void write_cell(const row& item, std::uint32_t cell, double value, bool final) noexcept;
         void send(const row& item, const unsigned char* bytes, bool final) noexcept;
-        [[nodiscard]] static double step_of(field_type type) noexcept;
-        [[nodiscard]] static std::int32_t decimals_of(field_type type) noexcept;
+        [[nodiscard]] static double step_of(const field_desc& field) noexcept;
+        [[nodiscard]] static std::int32_t decimals_of(const field_desc& field) noexcept;
 
         void start_edit(std::int32_t row_index, std::uint32_t cell) noexcept;
         void end_edit() noexcept;
