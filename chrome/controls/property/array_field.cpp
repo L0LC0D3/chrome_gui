@@ -496,44 +496,48 @@ namespace chrome
         const bool live = enabled();
         const std::uint32_t ink = live ? colours.text : blend_colour(colours.text_dim, colours.panel, 0.45f);
 
-        // The header: the arrow, the title, and the count in a small well at the right.
+        // A group: a raised header with a lit rim over a sunken well of the rows, in one frame, so it stands out from the
+        // rows around it.
+        const bool dark = g_theme_mode == theme_mode::dark;
+        const std::uint32_t edge = blend_colour(colours.title, black, 0.5f);
+        const std::uint32_t face = blend_colour(colours.panel, black, dark ? 0.26f : 0.07f);
         const dock_rect header = header_area();
+        const dock_rect box = box_area();
+        const dock_rect plus = add_area();
+        const dock_rect minus = remove_area();
 
-        if (live && m_hover == part::header)
-            draw::rounded(dc, header, k_radius, blend_colour(colours.panel, colours.hover, 0.45f), blend_colour(colours.panel, colours.hover, 0.45f));
+        if (box_shown())
+        {
+            // The footer goes under the frame, so the frame covers its top edge and the two read as one.
+            if (plus.width > 0)
+            {
+                const dock_rect footer{plus.x, plus.y - draw::px(k_radius) * 2, plus.width + minus.width, plus.height + draw::px(k_radius) * 2};
+                draw::rounded(dc, footer, k_radius, face, edge);
+            }
+
+            draw::rounded(dc, {header.x, header.y, header.width, box.y + box.height - header.y}, k_radius, face, edge);
+        }
+
+        const bool lit = live && m_hover == part::header;
+        draw::gradient(dc, header, k_radius, blend_colour(colours.panel, colours.hover, lit ? 0.9f : 0.62f),
+            blend_colour(colours.panel, colours.hover, lit ? 0.66f : 0.38f), edge, true);
 
         const float arrow_x = static_cast<float>(header.x + draw::px(k_arrow) / 2);
         const float arrow_y = static_cast<float>(header.y) + static_cast<float>(header.height) * 0.5f;
-        paint_arrow(dc, arrow_x, arrow_y, is_open(), live ? colours.text_dim : ink);
+        paint_arrow(dc, arrow_x, arrow_y, is_open(), live ? colours.text : ink);
 
         char number[16];
         std::snprintf(number, sizeof(number), "%u", m_count);
         const std::int32_t badge_width = std::max(draw::px(28), draw::text_width(dc, number) + draw::px(12));
-        const dock_rect badge{header.x + header.width - badge_width, header.y + draw::px(3), badge_width, std::max(header.height - draw::px(6), 0)};
+        const dock_rect badge{header.x + header.width - badge_width - draw::px(3), header.y + draw::px(3), badge_width,
+            std::max(header.height - draw::px(6), 0)};
         const std::int32_t title_left = header.x + draw::px(k_arrow) + draw::px(2);
         draw::text(dc, {title_left, header.y, std::max(badge.x - draw::px(6) - title_left, 0), header.height}, m_title, ink, draw::text_ellipsis);
-        draw::rounded(dc, badge, k_radius, blend_colour(colours.panel, black, 0.3f), blend_colour(colours.title, black, 0.5f));
+        draw::rounded(dc, badge, k_radius, face, blend_colour(edge, colours.panel, 0.3f));
         draw::text(dc, badge, number, live ? colours.text_dim : ink, draw::text_center);
 
         if (!box_shown())
             return;
-
-        // The box, sunken, with a row for each element.
-        const dock_rect box = box_area();
-        const std::uint32_t face = blend_colour(colours.panel, black, 0.18f);
-        const std::uint32_t edge = blend_colour(colours.title, black, 0.4f);
-
-        // The footer goes under the box, so the box covers its top edge and the two read as one.
-        const dock_rect plus = add_area();
-        const dock_rect minus = remove_area();
-
-        if (plus.width > 0)
-        {
-            const dock_rect footer{plus.x, plus.y - draw::px(k_radius) * 2, plus.width + minus.width, plus.height + draw::px(k_radius) * 2};
-            draw::rounded(dc, footer, k_radius, face, edge);
-        }
-
-        draw::rounded(dc, box, k_radius, face, edge);
 
         if (m_count == 0)
         {
@@ -541,7 +545,7 @@ namespace chrome
             draw::text(dc, line, m_empty != nullptr ? m_empty : "", colours.text_dim, draw::text_ellipsis);
         }
 
-        const std::uint32_t stripe = blend_colour(face, colours.text, 0.035f);
+        const std::uint32_t stripe = blend_colour(face, colours.text, 0.05f);
         const std::uint32_t chosen = blend_colour(face, colours.accent, focused() ? 0.32f : 0.16f);
         const std::uint32_t hover = blend_colour(face, colours.hover, 0.5f);
         const std::int32_t label_right = area().x + draw::px(m_label_width) - draw::px(6);
