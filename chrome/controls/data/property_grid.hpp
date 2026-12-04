@@ -82,6 +82,18 @@ namespace chrome
         property_grid& set_expanded(std::uint32_t group, bool expanded) noexcept;
         // A boolean field drawn as a box on the group header instead of a row. k_none for none.
         property_grid& set_switch(std::int32_t field) noexcept;
+        // Draws a bar over each group, which is on by default. Without bars every group shows its rows, for an owner that
+        // draws its own header over the grid; the switch field still has no row.
+        property_grid& set_group_bars(bool show) noexcept;
+        [[nodiscard]] bool group_bars() const noexcept { return m_group_bars; }
+        // Leaves out the frame and the darker face, so the rows lie on what is under the grid, such as a section of an
+        // inspector. Off by default.
+        property_grid& set_flat(bool flat) noexcept { m_flat = flat; return *this; }
+        // The field of the row under a point, such as for a menu of that field. false over a group's bar, an empty part or
+        // outside the grid.
+        [[nodiscard]] bool field_at(std::int32_t x, std::int32_t y, std::uint32_t& group, std::uint32_t& field) const noexcept;
+        // The row of a field as it is on show now. Empty when the field has no row or it is scrolled out of sight.
+        [[nodiscard]] dock_rect field_area(std::uint32_t group, std::uint32_t field) const noexcept;
         // The field shows a dash, because the objects behind it do not agree. The value underneath is still the base.
         property_grid& set_mixed(std::uint32_t field, bool mixed) noexcept;
         [[nodiscard]] bool is_mixed(std::uint32_t field) const noexcept;
@@ -221,6 +233,8 @@ namespace chrome
         float m_split{0.42f};
         bool m_read_only{false};
         bool m_show_rule{true};
+        bool m_group_bars{true};
+        bool m_flat{false};
         std::int32_t m_switch_field{k_none};
         bool m_mixed[64]{};
 

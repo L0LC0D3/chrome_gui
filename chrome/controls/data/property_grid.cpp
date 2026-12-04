@@ -222,10 +222,13 @@ namespace chrome
 
         for (std::uint32_t g = 0; g < m_group_count && m_row_count < k_max_rows; ++g)
         {
-            m_rows[m_row_count++] = {static_cast<std::uint16_t>(g), -1};
+            if (m_group_bars)
+            {
+                m_rows[m_row_count++] = {static_cast<std::uint16_t>(g), -1};
 
-            if (!m_groups[g].expanded)
-                continue;
+                if (!m_groups[g].expanded)
+                    continue;
+            }
 
             for (std::uint32_t f = 0; f < m_groups[g].count && m_row_count < k_max_rows; ++f)
             {
@@ -242,6 +245,53 @@ namespace chrome
         m_hover_row = k_none;
         m_hover_cell = k_none;
         set_first(m_first);
+    }
+
+    property_grid& property_grid::set_group_bars(bool show) noexcept
+    {
+        if (m_group_bars != show)
+        {
+            m_group_bars = show;
+            rebuild();
+            invalidate();
+        }
+
+        return *this;
+    }
+
+    bool property_grid::field_at(std::int32_t x, std::int32_t y, std::uint32_t& group, std::uint32_t& field) const noexcept
+    {
+        const dock_rect box = inner();
+
+        if (x < box.x || x >= box.x + box.width)
+            return false;
+
+        const std::int32_t index = row_at(y);
+
+        if (index == k_none || m_rows[index].field < 0)
+            return false;
+
+        group = m_rows[index].group;
+        field = static_cast<std::uint32_t>(m_rows[index].field);
+        return true;
+    }
+
+    dock_rect property_grid::field_area(std::uint32_t group, std::uint32_t field) const noexcept
+    {
+        for (std::uint32_t i = 0; i < m_row_count; ++i)
+        {
+            if (m_rows[i].group != group || m_rows[i].field != static_cast<std::int32_t>(field))
+                continue;
+
+            const std::int32_t index = static_cast<std::int32_t>(i);
+
+            if (index < m_first || index >= m_first + visible_rows())
+                return {};
+
+            return row_rect(index);
+        }
+
+        return {};
     }
 
     const field_desc* property_grid::field_of(const row& item) const noexcept
@@ -1346,20 +1396,21 @@ namespace chrome
         const std::uint32_t black = 0x000000;
         const std::uint32_t white = 0xFFFFFF;
         const bool lit = focused();
-        std::uint32_t face = blend_colour(colours.panel, black, 0.14f);
+        std::uint32_t face = m_flat ? colours.panel : blend_colour(colours.panel, black, 0.14f);
         std::uint32_t edge = lit ? colours.accent : blend_colour(colours.title, black, 0.5f);
         std::uint32_t ink = colours.text;
         std::uint32_t dim = colours.text_dim;
 
         if (!enabled())
         {
-            face = blend_colour(colours.panel, colours.title, 0.5f);
+            face = m_flat ? colours.panel : blend_colour(colours.panel, colours.title, 0.5f);
             edge = blend_colour(colours.panel, black, 0.2f);
             ink = blend_colour(colours.text_dim, colours.panel, 0.45f);
             dim = ink;
         }
 
-        draw::rounded(dc, area(), k_radius, face, edge);
+        if (!m_flat)
+            draw::rounded(dc, area(), k_radius, face, edge);
 
         const dock_rect box = inner();
         draw::clip(dc, box);
