@@ -36,14 +36,18 @@ namespace chrome
         static constexpr std::uint32_t k_max_nodes = 1024;
 
         // The picture in front of a row's text: none for no picture. The colour is 0xRRGGBB, and a row that is selected draws it
-        // in the colour of its text instead.
+        // in the colour of its text instead. A picture other than 0 is one the owner paints (set_picture_painter), in its own
+        // colours, in place of the icon.
         struct row_icon
         {
             icon_kind kind{icon_kind::none};
             std::uint32_t colour{0};
+            std::uint32_t picture{0};
         };
         // Asked for each row that is drawn, with whether it is open.
         using icon_fn = row_icon (*)(void* user, node_id node, bool expanded) noexcept;
+        // Paints a picture of row_icon::picture in a square box. faded is set for a row that is dimmed.
+        using picture_fn = void (*)(void* user, void* dc, std::uint32_t picture, const dock_rect& box, bool faded) noexcept;
 
         // What a cell of a column shows: text (UTF-8, valid until the next call), a picture, or both with the picture first.
         struct cell_content
@@ -104,6 +108,8 @@ namespace chrome
         tree_view& set_name(const char* name) noexcept { m_name = name; return *this; }
         tree_view& set_tooltip(const char* text) noexcept { control::set_tooltip(text); return *this; }
         tree_view& set_icon_source(icon_fn source, void* user) noexcept { m_icon = source; m_icon_user = user; invalidate(); return *this; }
+        // Who paints the pictures of row_icon::picture. Without one they are not drawn, and take no room.
+        tree_view& set_picture_painter(picture_fn painter, void* user) noexcept { m_picture = painter; m_picture_user = user; invalidate(); return *this; }
         tree_view& set_on_change(change_fn handler, void* user) noexcept { m_change = handler; m_change_user = user; return *this; }
         tree_view& set_on_activate(activate_fn handler, void* user) noexcept { m_activate = handler; m_activate_user = user; return *this; }
         tree_view& set_on_toggle(toggle_fn handler, void* user) noexcept { m_toggle = handler; m_toggle_user = user; return *this; }
@@ -255,6 +261,13 @@ namespace chrome
         std::uint32_t m_visible{0};
         icon_fn m_icon{nullptr};
         void* m_icon_user{nullptr};
+        picture_fn m_picture{nullptr};
+        void* m_picture_user{nullptr};
+        // Whether a row's icon takes room: an icon, or a picture with a painter.
+        [[nodiscard]] bool has_picture(const row_icon& icon) const noexcept
+        {
+            return icon.kind != icon_kind::none || (icon.picture != 0 && m_picture != nullptr);
+        }
         change_fn m_change{nullptr};
         void* m_change_user{nullptr};
         activate_fn m_activate{nullptr};
