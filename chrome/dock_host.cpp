@@ -445,13 +445,14 @@ namespace chrome
                 break;
 
             case WM_PAINT:
+            case WM_PRINTCLIENT:
             {
                 // A viewport is painted by whatever draws into it.
                 if (viewport)
                     break;
 
                 PAINTSTRUCT paint;
-                const HDC dc = BeginPaint(window, &paint);
+                const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
                 const int width = std::max<int>(client.right, 1);
@@ -475,8 +476,11 @@ namespace chrome
                 SelectObject(buffer, old_bitmap);
                 DeleteObject(bitmap);
                 DeleteDC(buffer);
-                EndPaint(window, &paint);
-                return 0;
+
+                if (message == WM_PAINT)
+                    EndPaint(window, &paint);
+
+                return message == WM_PRINTCLIENT ? 1 : 0;
             }
 
             case WM_SIZE:
@@ -902,9 +906,10 @@ namespace chrome
                 return 0;
 
             case WM_PAINT:
+            case WM_PRINTCLIENT:
             {
                 PAINTSTRUCT paint;
-                const HDC screen_dc = BeginPaint(window, &paint);
+                const HDC screen_dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
 
@@ -1020,13 +1025,17 @@ namespace chrome
                 }
 
                 SelectObject(dc, previous);
-                BitBlt(screen_dc, paint.rcPaint.left, paint.rcPaint.top, paint.rcPaint.right - paint.rcPaint.left, paint.rcPaint.bottom - paint.rcPaint.top, dc,
-                    paint.rcPaint.left, paint.rcPaint.top, SRCCOPY);
+                const RECT copy = message == WM_PAINT ? paint.rcPaint : client;
+                BitBlt(screen_dc, copy.left, copy.top, copy.right - copy.left, copy.bottom - copy.top, dc,
+                    copy.left, copy.top, SRCCOPY);
                 SelectObject(dc, old_back);
                 DeleteObject(back);
                 DeleteDC(dc);
-                EndPaint(window, &paint);
-                return 0;
+
+                if (message == WM_PAINT)
+                    EndPaint(window, &paint);
+
+                return message == WM_PRINTCLIENT ? 1 : 0;
             }
 
             case WM_LBUTTONDOWN:
@@ -1669,9 +1678,10 @@ namespace chrome
                 return 1;
 
             case WM_PAINT:
+            case WM_PRINTCLIENT:
             {
                 PAINTSTRUCT paint;
-                const HDC dc = BeginPaint(window, &paint);
+                const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
                 const LONG_PTR mode = GetWindowLongPtrW(window, GWLP_USERDATA);
@@ -1723,8 +1733,11 @@ namespace chrome
                 label.left += 10;
                 DrawTextW(dc, title, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
                 SelectObject(dc, previous);
-                EndPaint(window, &paint);
-                return 0;
+
+                if (message == WM_PAINT)
+                    EndPaint(window, &paint);
+
+                return message == WM_PRINTCLIENT ? 1 : 0;
             }
 
             default:
@@ -1897,9 +1910,10 @@ namespace chrome
                 return 1;
 
             case WM_PAINT:
+            case WM_PRINTCLIENT:
             {
                 PAINTSTRUCT paint;
-                const HDC dc = BeginPaint(window, &paint);
+                const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
                 vgradient(dc, client, lighter(theme().title, 0.07f), shaded(theme().title, 0.12f));
@@ -1981,8 +1995,11 @@ namespace chrome
                 }
 
                 SelectObject(dc, previous);
-                EndPaint(window, &paint);
-                return 0;
+
+                if (message == WM_PAINT)
+                    EndPaint(window, &paint);
+
+                return message == WM_PRINTCLIENT ? 1 : 0;
             }
 
             case WM_MOUSEMOVE:
