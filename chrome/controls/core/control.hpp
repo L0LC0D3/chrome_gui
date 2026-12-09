@@ -81,6 +81,10 @@ namespace chrome
         // The pointer over a point in the control, in the coordinates of the panel, as for the mouse. While a button is held on the control
         // it is asked wherever the mouse is.
         [[nodiscard]] virtual mouse_cursor cursor_at(std::int32_t x, std::int32_t y) const noexcept { (void)x; (void)y; return mouse_cursor::arrow; }
+        // Whether a point of the area is the control's, in the coordinates of the panel. A control that frames others, such as
+        // the rows of an array, answers false over them, so the set looks on to the controls added after it: it is added
+        // before them, is painted under them, and they take their own mouse and drops.
+        [[nodiscard]] virtual bool takes_point(std::int32_t x, std::int32_t y) const noexcept { (void)x; (void)y; return true; }
         // A control can have something open over the others, such as the list of a dropdown. The set paints it after
         // every control, and hands it the mouse over its area before the controls under it.
         [[nodiscard]] virtual bool overlay_open() const noexcept { return false; }

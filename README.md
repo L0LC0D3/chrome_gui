@@ -13,4 +13,4 @@ Headers are included as `<chrome/controls/core/button.hpp>`; everything lives in
 - `chrome/`: the library (`chrome_gui`, static).
 - `demo/`: demo panels (`chrome_gui_demo_panels`, static) and a small demo app (`chrome_gui_demo`, built when this is the top-level project).
 
-Window classes are registered as `chrome_*`. `dock_host::set_window_title_suffix` names floating windows after your application, and an icon with resource id 1 is used for dialogs when present.
+Window classes are registered as `chrome_*`. `dock_host::set_window_title_suffix` names floating windows after your application, `set_window_title_tail` (`chrome/window_title.hpp`) ends the title of every top-level window the library makes (floating windows, dialogs, prompts) with text such as a build tag, and an icon with resource id 1 is used for dialogs when present.

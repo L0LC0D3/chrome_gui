@@ -1203,10 +1203,17 @@ namespace chrome
         case 'V':
             (void)paste();
             return true;
+        // With nothing of its own to take back or bring back the key is left for whoever is next, such as a document.
         case 'Z':
+            if (!m_own_undo || (shift ? !can_redo() : !can_undo()))
+                return false;
+
             (void)(shift ? redo() : undo());
             return true;
         case 'Y':
+            if (!m_own_undo || !can_redo())
+                return false;
+
             (void)redo();
             return true;
         default:

@@ -119,7 +119,7 @@ namespace chrome
         {
             const control& item = *m_items[i];
 
-            if (item.is_drop_target() && !item.culled() && item.enabled() && contains(item.area(), x, y) && (!item.m_clipped || contains(item.m_clip, x, y)))
+            if (item.is_drop_target() && !item.culled() && item.enabled() && contains(item.area(), x, y) && item.takes_point(x, y) && (!item.m_clipped || contains(item.m_clip, x, y)))
                 return m_items[i];
         }
 
@@ -179,7 +179,7 @@ namespace chrome
         {
             const control& item = *m_items[i];
 
-            if (!item.culled() && item.enabled() && contains(item.area(), x, y) && (!item.m_clipped || contains(item.m_clip, x, y)))
+            if (!item.culled() && item.enabled() && contains(item.area(), x, y) && item.takes_point(x, y) && (!item.m_clipped || contains(item.m_clip, x, y)))
                 return m_items[i];
         }
 

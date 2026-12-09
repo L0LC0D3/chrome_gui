@@ -97,6 +97,9 @@ namespace chrome
         bool paste() noexcept;
         bool undo() noexcept;
         bool redo() noexcept;
+        // Whether there is a step of the control's own history to take back, or to bring back.
+        [[nodiscard]] bool can_undo() const noexcept { return m_undo_count != 0; }
+        [[nodiscard]] bool can_redo() const noexcept { return m_redo_count != 0; }
         // Types text at the caret, over the selection. The filter, the length limit and the history all apply.
         bool insert(const wchar_t* text, std::int32_t length) noexcept;
         // Removes the selection. false when there is none, or the field is read-only.

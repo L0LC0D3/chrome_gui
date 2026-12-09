@@ -1,6 +1,7 @@
 #include <chrome/dock_host.hpp>
 
 #include <chrome/theme.hpp>
+#include <chrome/window_title.hpp>
 #include <chrome/controls/core/draw.hpp>
 #include <chrome/controls/core/tab_style.hpp>
 
@@ -2661,7 +2662,8 @@ namespace chrome
                 // The name shows in the taskbar and in Alt+Tab.
                 wchar_t title[128]{};
                 widen(m_model.title_of(m_model.active_tab(n)), title, 64);
-                wcscat_s(title, g_title_suffix);
+                wcsncat_s(title, g_title_suffix, _TRUNCATE);
+                append_window_title_tail(title, 128);
                 SetWindowTextW(static_cast<HWND>(m_root_top[r]), title);
             }
         }
