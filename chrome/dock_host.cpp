@@ -1916,23 +1916,29 @@ namespace chrome
                 const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
-                vgradient(dc, client, lighter(theme().title, 0.07f), shaded(theme().title, 0.12f));
-                fill(dc, RECT{0, client.bottom - 1, client.right, client.bottom}, shaded(theme().title, 0.45f));
+                const int width = std::max<int>(client.right, 1);
+                const int height = std::max<int>(client.bottom, 1);
+                const HDC buffer = CreateCompatibleDC(dc);
+                const HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
+                const HGDIOBJ old_bitmap = SelectObject(buffer, bitmap);
+
+                vgradient(buffer, client, lighter(theme().title, 0.07f), shaded(theme().title, 0.12f));
+                fill(buffer, RECT{0, client.bottom - 1, client.right, client.bottom}, shaded(theme().title, 0.45f));
                 RECT rects[dock_host::k_max_bar_menus];
-                menu_rects(host, dc, rects);
-                const HGDIOBJ previous = SelectObject(dc, g_font);
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, colour_of(theme().text));
+                menu_rects(host, buffer, rects);
+                const HGDIOBJ previous = SelectObject(buffer, g_font);
+                SetBkMode(buffer, TRANSPARENT);
+                SetTextColor(buffer, colour_of(theme().text));
 
                 for (std::uint32_t i = 0; i < host.m_bar_count; ++i)
                 {
                     // The open menu keeps its title lit while the mouse is in the menu.
                     if (host.m_menu_hot == static_cast<std::int32_t>(i) || host.m_menu_open == static_cast<std::int32_t>(i))
-                        fill(dc, rects[i], theme().hover);
+                        fill(buffer, rects[i], theme().hover);
 
                     wchar_t title[64]{};
                     widen(host.m_bar[i].title != nullptr ? host.m_bar[i].title : "", title, 64);
-                    DrawTextW(dc, title, -1, &rects[i], DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    DrawTextW(buffer, title, -1, &rects[i], DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 }
 
                 // The action button: a word in a frame, lit while the mouse is over it.
@@ -1942,37 +1948,37 @@ namespace chrome
 
                     // A raised button in the accent colour: a rounded face that fades down, a darker edge, and a lit rim.
                     {
-                        const draw::frame shapes(dc);
+                        const draw::frame shapes(buffer);
                         const std::uint32_t accent = theme().accent;
                         const float lift = host.m_action_hot ? 0.22f : 0.1f;
                         const dock_rect box{action.left, action.top + px(2), action.right - action.left, action.bottom - action.top - px(4)};
-                        draw::gradient(dc, box, px(4), blend_colour(accent, 0xFFFFFF, lift + 0.12f), blend_colour(accent, 0x000000, 0.18f - lift * 0.4f),
+                        draw::gradient(buffer, box, px(4), blend_colour(accent, 0xFFFFFF, lift + 0.12f), blend_colour(accent, 0x000000, 0.18f - lift * 0.4f),
                             blend_colour(accent, 0x000000, 0.45f), true);
 
                         // The picture of a package in front of the word, which then sits in what is left of the button.
                         const int icon_size = px(14);
-                        draw::icon(dc, icon_kind::stack, {box.x + px(9), box.y + (box.height - icon_size) / 2, icon_size, icon_size}, 0xFFFFFF);
+                        draw::icon(buffer, icon_kind::stack, {box.x + px(9), box.y + (box.height - icon_size) / 2, icon_size, icon_size}, 0xFFFFFF);
                     }
 
                     action.left += px(9) + px(14) + px(2);
 
-                    SetTextColor(dc, colour_of(0xFFFFFF));
+                    SetTextColor(buffer, colour_of(0xFFFFFF));
                     wchar_t label[32]{};
                     widen(host.m_action_label, label, 32);
-                    DrawTextW(dc, label, -1, &action, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    SetTextColor(dc, colour_of(theme().text));
+                    DrawTextW(buffer, label, -1, &action, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                    SetTextColor(buffer, colour_of(theme().text));
                 }
 
                 // The theme button shows the theme that is on: a moon for dark, a sun for light.
                 const RECT button = theme_button_rect(client);
 
                 if (host.m_theme_hot)
-                    fill(dc, button, theme().hover);
+                    fill(buffer, button, theme().hover);
 
                 {
-                    const draw::frame shapes(dc);
+                    const draw::frame shapes(buffer);
                     const int icon = px(14);
-                    draw::icon(dc, g_theme_mode == theme_mode::dark ? icon_kind::moon : icon_kind::sun,
+                    draw::icon(buffer, g_theme_mode == theme_mode::dark ? icon_kind::moon : icon_kind::sun,
                         {button.left + (button.right - button.left - icon) / 2, button.top + (button.bottom - button.top - icon) / 2, icon, icon}, theme().text);
 
                     if (host.m_layouts_menu != nullptr)
@@ -1980,21 +1986,25 @@ namespace chrome
                         const RECT layouts = layouts_button_rect(client);
 
                         if (host.m_layouts_hot || host.m_layouts_open)
-                            fill(dc, layouts, theme().hover);
+                            fill(buffer, layouts, theme().hover);
 
                         const int mid_y = (layouts.top + layouts.bottom) / 2;
-                        draw::icon(dc, icon_kind::layout, {layouts.left + px(7), mid_y - icon / 2, icon, icon}, theme().text);
+                        draw::icon(buffer, icon_kind::layout, {layouts.left + px(7), mid_y - icon / 2, icon, icon}, theme().text);
 
                         // The arrow down that says it opens a list.
                         const float cx = static_cast<float>(layouts.right - px(11));
                         const float cy = static_cast<float>(mid_y);
                         const float s = static_cast<float>(px(1));
                         const draw::point arrow[3] = {{cx - 3.0f * s, cy - 1.5f * s}, {cx, cy + 1.5f * s}, {cx + 3.0f * s, cy - 1.5f * s}};
-                        draw::polyline(dc, arrow, 3, theme().text, 1.5f * s);
+                        draw::polyline(buffer, arrow, 3, theme().text, 1.5f * s);
                     }
                 }
 
-                SelectObject(dc, previous);
+                SelectObject(buffer, previous);
+                BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
+                SelectObject(buffer, old_bitmap);
+                DeleteObject(bitmap);
+                DeleteDC(buffer);
 
                 if (message == WM_PAINT)
                     EndPaint(window, &paint);
@@ -2131,6 +2141,7 @@ namespace chrome
         floating.lpszClassName = k_float_class;
 
         WNDCLASSEXW menubar{sizeof(menubar)};
+        menubar.style = CS_HREDRAW | CS_VREDRAW;
         menubar.lpfnWndProc = dock_host_access::menubar_proc;
         menubar.hInstance = module;
         menubar.hCursor = arrow;
