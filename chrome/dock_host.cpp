@@ -2405,10 +2405,14 @@ namespace chrome
         // stays above it.
         const DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
         const DWORD extended = WS_EX_APPWINDOW;
-        const dock_rect area = m_model.root_area(root);
+        const dock_rect area = m_model.root_normal_area(root);
         const int line = k_float_frame;
         RECT frame{area.x - line, area.y - line, area.x + area.width + line, area.y + area.height + line};
         clamp_to_work(frame);
+        const dock_rect clamped{frame.left + line, frame.top + line, std::max<int>(frame.right - frame.left - 2 * line, 1),
+            std::max<int>(frame.bottom - frame.top - 2 * line, 1)};
+        const root_window_state state = m_model.root_window_state_of(root);
+        m_model.set_root_window_state(root, state, clamped);
 
         const HWND top = CreateWindowExW(extended, k_float_class, L"", style, frame.left, frame.top, frame.right - frame.left,
             frame.bottom - frame.top, static_cast<HWND>(m_main), nullptr, static_cast<HINSTANCE>(m_instance), &m_root_context[root]);
@@ -2416,8 +2420,8 @@ namespace chrome
         if (top == nullptr)
             return false;
 
-        const HWND surface = CreateWindowExW(0, k_host_class, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, line, line, area.width, area.height,
-            top, nullptr, static_cast<HINSTANCE>(m_instance), &m_root_context[root]);
+        const HWND surface = CreateWindowExW(0, k_host_class, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, line, line,
+            clamped.width, clamped.height, top, nullptr, static_cast<HINSTANCE>(m_instance), &m_root_context[root]);
 
         if (surface == nullptr)
         {
@@ -2437,7 +2441,19 @@ namespace chrome
         m_root_host[root] = surface;
         m_root_serial[root] = m_model.root_serial(root);
         apply_theme();
-        ShowWindow(top, SW_SHOWNOACTIVATE);
+
+        WINDOWPLACEMENT placement{sizeof(placement)};
+        placement.showCmd = SW_HIDE;
+        placement.rcNormalPosition = frame;
+        SetWindowPlacement(top, &placement);
+
+        if (state == root_window_state::maximized)
+            ShowWindow(top, SW_SHOWMAXIMIZED);
+        else if (state == root_window_state::minimized)
+            ShowWindow(top, SW_SHOWMINNOACTIVE);
+        else
+            ShowWindow(top, SW_SHOWNOACTIVATE);
+
         return true;
     }
 
@@ -2465,6 +2481,47 @@ namespace chrome
 
         if (surface == nullptr)
             return;
+
+        if (root != dock_model::k_main_root)
+        {
+            const HWND top = static_cast<HWND>(m_root_top[root]);
+
+            if (top != nullptr)
+            {
+                WINDOWPLACEMENT placement{sizeof(placement)};
+                dock_rect normal_client = m_model.root_normal_area(root);
+
+                if (GetWindowPlacement(top, &placement))
+                {
+                    const RECT& norm = placement.rcNormalPosition;
+                    const std::int32_t nw = norm.right - norm.left - 2 * k_float_frame;
+                    const std::int32_t nh = norm.bottom - norm.top - 2 * k_float_frame;
+
+                    if (nw > 0 && nh > 0)
+                        normal_client = {norm.left + k_float_frame, norm.top + k_float_frame, nw, nh};
+                }
+
+                if (IsIconic(top))
+                {
+                    m_model.set_root_window_state(root, root_window_state::minimized, normal_client);
+                    return;
+                }
+
+                POINT origin{0, 0};
+                ClientToScreen(surface, &origin);
+                RECT client{};
+                GetClientRect(surface, &client);
+                const dock_rect live{origin.x, origin.y, client.right, client.bottom};
+                m_model.set_root_area(root, live);
+
+                if (IsZoomed(top))
+                    m_model.set_root_window_state(root, root_window_state::maximized, normal_client);
+                else
+                    m_model.set_root_window_state(root, root_window_state::normal, live);
+
+                return;
+            }
+        }
 
         POINT origin{0, 0};
         ClientToScreen(surface, &origin);

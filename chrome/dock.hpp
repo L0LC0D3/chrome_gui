@@ -23,6 +23,13 @@ namespace chrome
         vertical
     };
 
+    enum class root_window_state : std::uint8_t
+    {
+        normal,
+        maximized,
+        minimized
+    };
+
     using panel_id = std::uint32_t;
     using node_id = std::uint32_t;
     using root_id = std::uint32_t;
@@ -192,6 +199,10 @@ namespace chrome
         // The client rectangle of the root's window, in screen coordinates.
         void set_root_area(root_id root, const dock_rect& screen) noexcept;
         [[nodiscard]] dock_rect root_area(root_id root) const noexcept;
+        // The floating window's show state and its restored client rectangle in screen coordinates.
+        void set_root_window_state(root_id root, root_window_state state, const dock_rect& normal_area) noexcept;
+        [[nodiscard]] root_window_state root_window_state_of(root_id root) const noexcept;
+        [[nodiscard]] dock_rect root_normal_area(root_id root) const noexcept;
         // Computes every rectangle of the root and calls place for each group.
         void layout(root_id root, dock_place_fn place, void* user) noexcept;
 
@@ -278,9 +289,11 @@ namespace chrome
         {
             bool used{false};
             bool floating{false};
+            root_window_state window_state{root_window_state::normal};
             std::uint32_t serial{0};
             node_id top{k_no_node};
             dock_rect area{};
+            dock_rect normal_area{};
         };
 
         [[nodiscard]] node_id alloc_node(root_id owner) noexcept;

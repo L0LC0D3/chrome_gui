@@ -421,8 +421,11 @@ namespace chrome
         if (current != k_no_node && m_nodes[current].tab_count == 1 && m_nodes[current].parent == k_no_node &&
             m_roots[m_nodes[current].root].floating)
         {
-            m_roots[m_nodes[current].root].area = screen;
-            return m_nodes[current].root;
+            const root_id existing = m_nodes[current].root;
+            m_roots[existing].area = screen;
+            m_roots[existing].normal_area = screen;
+            m_roots[existing].window_state = root_window_state::normal;
+            return existing;
         }
 
         root_id slot = k_no_root;
@@ -443,8 +446,10 @@ namespace chrome
         m_roots[slot] = {};
         m_roots[slot].used = true;
         m_roots[slot].floating = true;
+        m_roots[slot].window_state = root_window_state::normal;
         m_roots[slot].serial = ++m_serial;
         m_roots[slot].area = screen;
+        m_roots[slot].normal_area = screen;
         const node_id fresh = alloc_node(slot);
         m_roots[slot].top = fresh;
         attach(id, fresh, 0);
@@ -651,9 +656,15 @@ namespace chrome
             if (!entry.used || entry.top == k_no_node)
                 continue;
 
-            w.put("root %u %u %d %d %d %d\n", r, entry.floating ? 1u : 0u, entry.area.x, entry.area.y, entry.area.width,
-                entry.area.height);
+            const dock_rect saved_area = (entry.floating && entry.normal_area.width > 0 && entry.normal_area.height > 0)
+                ? entry.normal_area
+                : entry.area;
+            w.put("root %u %u %d %d %d %d\n", r, entry.floating ? 1u : 0u, saved_area.x, saved_area.y, saved_area.width,
+                saved_area.height);
             e.node_out(entry.top);
+
+            if (entry.floating && entry.window_state != root_window_state::normal)
+                w.put("W %u %u\n", r, static_cast<unsigned>(entry.window_state));
         }
 
         // Where each closed panel was docked, so it can open there again.
@@ -909,6 +920,18 @@ namespace chrome
                 continue;
             }
 
+            if (line[0] == 'W')
+            {
+                unsigned win_root = 0;
+                unsigned win_state = 0;
+
+                if (std::sscanf(line, "W %u %u", &win_root, &win_state) == 2 && win_root > 0 && win_root < k_max_roots &&
+                    m_roots[win_root].used && win_state <= static_cast<unsigned>(root_window_state::minimized))
+                    m_roots[win_root].window_state = static_cast<root_window_state>(win_state);
+
+                continue;
+            }
+
             unsigned id = 0;
             unsigned floating = 0;
             int x = 0;
@@ -932,8 +955,10 @@ namespace chrome
                 m_roots[id] = {};
                 m_roots[id].used = true;
                 m_roots[id].floating = true;
+                m_roots[id].window_state = root_window_state::normal;
                 m_roots[id].serial = ++m_serial;
                 m_roots[id].area = {x, y, std::max(w, 1), std::max(h, 1)};
+                m_roots[id].normal_area = m_roots[id].area;
             }
 
             const node_id top = read.read_node(id, 0);
@@ -1056,6 +1081,30 @@ namespace chrome
     dock_rect dock_model::root_area(root_id id) const noexcept
     {
         return id < k_max_roots ? m_roots[id].area : dock_rect{};
+    }
+
+    void dock_model::set_root_window_state(root_id id, root_window_state state, const dock_rect& normal_area) noexcept
+    {
+        if (id >= k_max_roots)
+            return;
+
+        m_roots[id].window_state = state;
+
+        if (normal_area.width > 0 && normal_area.height > 0)
+            m_roots[id].normal_area = normal_area;
+    }
+
+    root_window_state dock_model::root_window_state_of(root_id id) const noexcept
+    {
+        return id < k_max_roots ? m_roots[id].window_state : root_window_state::normal;
+    }
+
+    dock_rect dock_model::root_normal_area(root_id id) const noexcept
+    {
+        if (id >= k_max_roots)
+            return {};
+
+        return m_roots[id].normal_area.width > 0 && m_roots[id].normal_area.height > 0 ? m_roots[id].normal_area : m_roots[id].area;
     }
 
     void dock_model::place(node_id id, const dock_rect& area, dock_place_fn fn, void* user) noexcept
