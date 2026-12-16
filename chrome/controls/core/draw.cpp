@@ -534,6 +534,23 @@ namespace chrome::draw
         g.DrawLines(&pen, converted, static_cast<INT>(count));
     }
 
+    void layer::polygon(const point* points, std::uint32_t count, std::uint32_t colour) noexcept
+    {
+        if (m_graphics == nullptr || count < 3)
+            return;
+
+        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
+        const float k = static_cast<float>(m_scale);
+        Gdiplus::PointF converted[64];
+        count = std::min<std::uint32_t>(count, 64);
+
+        for (std::uint32_t i = 0; i < count; ++i)
+            converted[i] = Gdiplus::PointF((points[i].x - static_cast<float>(m_area.x)) * k, (points[i].y - static_cast<float>(m_area.y)) * k);
+
+        Gdiplus::SolidBrush brush(gp(colour));
+        g.FillPolygon(&brush, converted, static_cast<INT>(count));
+    }
+
     void layer::flush() noexcept
     {
         if (m_graphics == nullptr)

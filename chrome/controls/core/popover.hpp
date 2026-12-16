@@ -73,6 +73,9 @@ namespace chrome
         // Closes it, and gives the focus back to the control that had it when it opened.
         void close() noexcept { close_now(true); }
         [[nodiscard]] bool is_open() const noexcept { return m_open; }
+        // Gives the keyboard to a control in it, such as a search field the popover opens to be typed in. Nothing happens
+        // while it is closed.
+        void focus(control& item) noexcept;
         // Moves it when its anchor moved, such as in a scrolled panel, or the bounds changed.
         void set_anchor(const dock_rect& anchor, const dock_rect& bounds = {}) noexcept;
 

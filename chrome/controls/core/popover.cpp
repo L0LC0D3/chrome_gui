@@ -243,6 +243,15 @@ namespace chrome
         invalidate();
     }
 
+    void popover::focus(control& item) noexcept
+    {
+        if (!m_open)
+            return;
+
+        m_inner.set_focus(&item);
+        invalidate();
+    }
+
     void popover::on_char(std::uint32_t code) noexcept
     {
         m_inner.on_char(code);

@@ -20,7 +20,6 @@ namespace chrome
         constexpr std::int32_t k_cell_radius = 3;
         constexpr std::int32_t k_cell_gap = 4;
         constexpr std::int32_t k_indent = 16;
-        constexpr std::int32_t k_swatch = 22;
         constexpr std::int32_t k_box = 16;
         constexpr std::int32_t k_axis_width = 12;
         constexpr std::int32_t k_bar_column = 10;
@@ -70,12 +69,44 @@ namespace chrome
         }
     }
 
+    namespace
+    {
+        [[nodiscard]] float encode(float linear) noexcept
+        {
+            const float value = std::clamp(linear, 0.0f, 1.0f);
+            return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+        }
+
+        [[nodiscard]] float decode(float shown) noexcept
+        {
+            const float value = std::clamp(shown, 0.0f, 1.0f);
+            return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+        }
+    }
+
+    // A colour as the picker and the bar show it.
+    color_rgba property_grid::display_colour(const field_desc& field, const float (&stored)[3]) noexcept
+    {
+        if (!field.linear)
+            return {std::clamp(stored[0], 0.0f, 1.0f), std::clamp(stored[1], 0.0f, 1.0f), std::clamp(stored[2], 0.0f, 1.0f), 1.0f};
+
+        return {encode(stored[0]), encode(stored[1]), encode(stored[2]), 1.0f};
+    }
+
+    void property_grid::stored_colour(const field_desc& field, const color_rgba& shown, float (&out)[3]) noexcept
+    {
+        out[0] = field.linear ? decode(shown.r) : std::clamp(shown.r, 0.0f, 1.0f);
+        out[1] = field.linear ? decode(shown.g) : std::clamp(shown.g, 0.0f, 1.0f);
+        out[2] = field.linear ? decode(shown.b) : std::clamp(shown.b, 0.0f, 1.0f);
+    }
+
     property_grid::property_grid() noexcept
     {
         m_editor.set_buttons(false).set_on_change(&property_grid::editor_changed, this);
         m_choice.set_on_change(&property_grid::choice_changed, this);
         m_text.set_on_action(&property_grid::text_acted, this);
-        const bool added = m_inner.add(m_editor) && m_inner.add(m_choice) && m_inner.add(m_text);
+        m_swatch.set_alpha(false).set_width(0).set_picker(&m_picker).set_on_change(&property_grid::swatch_changed, this);
+        const bool added = m_inner.add(m_editor) && m_inner.add(m_choice) && m_inner.add(m_text) && m_inner.add(m_swatch);
         (void)added;
     }
 
@@ -172,10 +203,11 @@ namespace chrome
 
     property_grid& property_grid::set_mixed(std::uint32_t field, bool mixed) noexcept
     {
+        // Only how the row looks changes, so an edit that is open, such as a colour being picked that makes the objects
+        // agree, stays open.
         if (field < 64 && m_mixed[field] != mixed)
         {
             m_mixed[field] = mixed;
-            rebuild();
             invalidate();
         }
 
@@ -222,10 +254,13 @@ namespace chrome
 
         for (std::uint32_t g = 0; g < m_group_count && m_row_count < k_max_rows; ++g)
         {
-            m_rows[m_row_count++] = {static_cast<std::uint16_t>(g), -1};
+            if (m_group_bars)
+            {
+                m_rows[m_row_count++] = {static_cast<std::uint16_t>(g), -1};
 
-            if (!m_groups[g].expanded)
-                continue;
+                if (!m_groups[g].expanded)
+                    continue;
+            }
 
             for (std::uint32_t f = 0; f < m_groups[g].count && m_row_count < k_max_rows; ++f)
             {
@@ -244,6 +279,53 @@ namespace chrome
         set_first(m_first);
     }
 
+    property_grid& property_grid::set_group_bars(bool show) noexcept
+    {
+        if (m_group_bars != show)
+        {
+            m_group_bars = show;
+            rebuild();
+            invalidate();
+        }
+
+        return *this;
+    }
+
+    bool property_grid::field_at(std::int32_t x, std::int32_t y, std::uint32_t& group, std::uint32_t& field) const noexcept
+    {
+        const dock_rect box = inner();
+
+        if (x < box.x || x >= box.x + box.width)
+            return false;
+
+        const std::int32_t index = row_at(y);
+
+        if (index == k_none || m_rows[index].field < 0)
+            return false;
+
+        group = m_rows[index].group;
+        field = static_cast<std::uint32_t>(m_rows[index].field);
+        return true;
+    }
+
+    dock_rect property_grid::field_area(std::uint32_t group, std::uint32_t field) const noexcept
+    {
+        for (std::uint32_t i = 0; i < m_row_count; ++i)
+        {
+            if (m_rows[i].group != group || m_rows[i].field != static_cast<std::int32_t>(field))
+                continue;
+
+            const std::int32_t index = static_cast<std::int32_t>(i);
+
+            if (index < m_first || index >= m_first + visible_rows())
+                return {};
+
+            return row_rect(index);
+        }
+
+        return {};
+    }
+
     const field_desc* property_grid::field_of(const row& item) const noexcept
     {
         return item.field >= 0 ? &m_groups[item.group].fields[item.field] : nullptr;
@@ -258,11 +340,11 @@ namespace chrome
         case field_type::boolean:
         case field_type::choice:
         case field_type::text:
+        case field_type::color3:
             return 1;
 
         case field_type::vec3:
         case field_type::quat:
-        case field_type::color3:
             return 3;
         }
 
@@ -271,7 +353,7 @@ namespace chrome
 
     bool property_grid::is_number(field_type type) noexcept
     {
-        return type != field_type::boolean && type != field_type::choice && type != field_type::text;
+        return type != field_type::boolean && type != field_type::choice && type != field_type::text && type != field_type::color3;
     }
 
     field_type property_grid::edit_type() const noexcept
@@ -291,6 +373,9 @@ namespace chrome
         if (type == field_type::text)
             return m_text;
 
+        if (type == field_type::color3)
+            return m_swatch;
+
         return m_editor;
     }
 
@@ -309,9 +394,12 @@ namespace chrome
         return length < capacity;
     }
 
-    double property_grid::step_of(field_type type) noexcept
+    double property_grid::step_of(const field_desc& field) noexcept
     {
-        switch (type)
+        if (field.degrees)
+            return 0.5;
+
+        switch (field.type)
         {
         case field_type::u32:
             return 1.0;
@@ -327,9 +415,12 @@ namespace chrome
         }
     }
 
-    std::int32_t property_grid::decimals_of(field_type type) noexcept
+    std::int32_t property_grid::decimals_of(const field_desc& field) noexcept
     {
-        switch (type)
+        if (field.degrees)
+            return 2;
+
+        switch (field.type)
         {
         case field_type::u32:
             return 0;
@@ -358,7 +449,7 @@ namespace chrome
         {
             float v = 0.0f;
             std::memcpy(&v, at, sizeof(v));
-            value = v;
+            value = field->degrees ? static_cast<double>(v) * k_rad_to_deg : v;
             return true;
         }
 
@@ -422,7 +513,8 @@ namespace chrome
         {
         case field_type::f32:
         {
-            const float v = static_cast<float>(std::clamp(value, -1.0e9, 1.0e9));
+            const float v = field->degrees ? static_cast<float>(std::clamp(value, -36000.0, 36000.0) * k_deg_to_rad)
+                                           : static_cast<float>(std::clamp(value, -1.0e9, 1.0e9));
             std::memcpy(bytes, &v, sizeof(v));
             break;
         }
@@ -569,13 +661,6 @@ namespace chrome
         return {box.x, box.y + (row_index - m_first) * draw::px(k_row_height), box.width - bar, draw::px(k_row_height)};
     }
 
-    dock_rect property_grid::swatch_rect(std::int32_t row_index) const noexcept
-    {
-        const dock_rect line = row_rect(row_index);
-        const std::int32_t size = draw::px(k_swatch);
-        return {split_x() + draw::px(k_padding) - draw::px(2), line.y + (line.height - size) / 2, size, size};
-    }
-
     dock_rect property_grid::cell_rect(std::int32_t row_index, std::uint32_t cell) const noexcept
     {
         const dock_rect line = row_rect(row_index);
@@ -594,7 +679,7 @@ namespace chrome
         }
 
         const std::uint32_t count = cell_count(field->type);
-        const std::int32_t start = left + (field->type == field_type::color3 ? draw::px(k_swatch) + draw::px(k_cell_gap) : 0);
+        const std::int32_t start = left;
         const std::int32_t gap = draw::px(k_cell_gap);
         const std::int32_t width = std::max(right - start - static_cast<std::int32_t>(count - 1) * gap, 0) / static_cast<std::int32_t>(count);
         return {start + static_cast<std::int32_t>(cell) * (width + gap), line.y + 2, width, height};
@@ -739,7 +824,9 @@ namespace chrome
         // The controls that are not in use have no area.
         m_editor.set_area({});
         m_text.set_area({});
+        m_swatch.set_area({});
         m_choice.close();
+        m_picked = false;
 
         if (field->type == field_type::choice)
         {
@@ -749,7 +836,7 @@ namespace chrome
                 (void)m_choice.add_item(field->choices[i]);
 
             m_choice.select(static_cast<std::int32_t>(value));
-            m_choice.set_bounds(area());
+            m_choice.set_bounds(m_overlay_bounds.width > 0 ? m_overlay_bounds : area());
         }
         else
         {
@@ -776,7 +863,7 @@ namespace chrome
         }
 
         if (is_number(field->type))
-            m_editor.set_step(step_of(field->type)).set_decimals(decimals_of(field->type)).set_value(value);
+            m_editor.set_step(step_of(*field)).set_decimals(decimals_of(*field)).set_value(value);
 
         m_edit_row = row_index;
         m_edit_cell = cell;
@@ -786,9 +873,19 @@ namespace chrome
         place_editor();
         m_inner.set_focus(&editor_of(field->type));
 
-        // The list of a choice opens at once.
+        // The list of a choice and the picker of a colour open at once.
         if (field->type == field_type::choice)
+        {
             (void)m_inner.on_key(k_key_enter, false, false, false);
+        }
+        else if (field->type == field_type::color3)
+        {
+            float stored[3]{};
+            std::memcpy(stored, static_cast<const unsigned char*>(m_groups[item.group].base) + field->offset, sizeof(stored));
+            m_swatch.set_bounds(m_overlay_bounds);
+            m_swatch.set_color(display_colour(*field, stored));
+            m_swatch.open();
+        }
 
         invalidate();
     }
@@ -805,14 +902,26 @@ namespace chrome
 
     void property_grid::settle_edit() noexcept
     {
-        // A choice is over when its list has closed.
-        if (m_editing && edit_type() == field_type::choice && !m_choice.is_open())
+        // A choice is over when its list has closed, and a colour when its picker has.
+        if (m_editing && ((edit_type() == field_type::choice && !m_choice.is_open()) || (edit_type() == field_type::color3 && !m_swatch.is_open())))
             m_inner.blur();
 
         if (m_editing && m_inner.focused() == nullptr)
         {
+            // The picking is over, so the owner can fold what it saw into one edit.
+            if (edit_type() == field_type::color3 && m_picked && m_edit_row >= 0 && m_edit_row < static_cast<std::int32_t>(m_row_count))
+            {
+                const row item = m_rows[m_edit_row];
+                const field_desc* field = field_of(item);
+                unsigned char bytes[k_max_field_bytes]{};
+                std::memcpy(bytes, static_cast<const unsigned char*>(m_groups[item.group].base) + field->offset, field_size(field->type));
+                m_picked = false;
+                send(item, bytes, true);
+            }
+
             m_editing = false;
             m_edit_row = k_none;
+            m_swatch.set_area({});
             invalidate();
         }
     }
@@ -823,6 +932,34 @@ namespace chrome
 
         if (self.m_editing && self.m_edit_row >= 0 && self.m_edit_row < static_cast<std::int32_t>(self.m_row_count))
             self.write_cell(self.m_rows[self.m_edit_row], self.m_edit_cell, source.value(), true);
+    }
+
+    void property_grid::swatch_changed(void* user, color_swatch& source) noexcept
+    {
+        auto& self = *static_cast<property_grid*>(user);
+
+        if (self.edit_type() != field_type::color3 || self.m_read_only)
+            return;
+
+        const row item = self.m_rows[self.m_edit_row];
+        const field_desc* field = self.field_of(item);
+        float stored[3]{};
+        stored_colour(*field, source.color(), stored);
+        const auto* at = static_cast<const unsigned char*>(self.m_groups[item.group].base) + field->offset;
+
+        if (std::memcmp(at, stored, sizeof(stored)) == 0)
+            return;
+
+        unsigned char bytes[k_max_field_bytes]{};
+        std::memcpy(bytes, stored, sizeof(stored));
+        self.m_picked = true;
+        self.send(item, bytes, false);
+    }
+
+    bool property_grid::on_overlay(std::int32_t x, std::int32_t y) const noexcept
+    {
+        return (m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y)) ||
+            (m_swatch.overlay_open() && contains(m_swatch.overlay_area(), x, y));
     }
 
     void property_grid::choice_changed(void* user, dropdown& source) noexcept
@@ -943,9 +1080,7 @@ namespace chrome
 
         if (m_editing)
         {
-            const bool listed = m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y);
-
-            if (listed || contains(editor_of(edit_type()).area(), x, y))
+            if (on_overlay(x, y) || contains(editor_of(edit_type()).area(), x, y))
             {
                 forward_mouse(mouse_event::down, x, y);
                 m_drag = drag_kind::editor;
@@ -1090,7 +1225,7 @@ namespace chrome
                 return false;
 
             // A pixel is a step, ten times that with Shift and a tenth with Ctrl.
-            const double scale = step_of(field->type) * (shift_down() ? 10.0 : ctrl_down() ? 0.1 : 1.0);
+            const double scale = step_of(*field) * (shift_down() ? 10.0 : ctrl_down() ? 0.1 : 1.0);
             m_scrub_from = m_press_value + static_cast<double>(x - m_press_x) * scale;
             write_cell(item, m_press_cell, m_scrub_from, false);
             return true;
@@ -1104,7 +1239,7 @@ namespace chrome
         m_x = x;
         m_y = y;
         // Nothing under an open list is pointed at.
-        const bool listed = m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y);
+        const bool listed = on_overlay(x, y);
         const std::int32_t index = listed || (bar_needed() && x >= bar_left()) || x < area().x || x >= area().x + area().width
             ? k_none
             : row_at(y);
@@ -1153,7 +1288,7 @@ namespace chrome
 
     bool property_grid::on_wheel(std::int32_t x, std::int32_t y, std::int32_t notches) noexcept
     {
-        if (m_choice.overlay_open() && contains(m_choice.overlay_area(), x, y))
+        if (on_overlay(x, y))
         {
             panel_mouse mouse;
             mouse.event = mouse_event::wheel;
@@ -1163,8 +1298,8 @@ namespace chrome
             return m_inner.on_wheel(mouse);
         }
 
-        // The grid does not scroll away under an open list.
-        if (edit_type() == field_type::choice)
+        // The grid does not scroll away under an open list or picker.
+        if (edit_type() == field_type::choice || edit_type() == field_type::color3)
             end_edit();
 
         const std::int32_t before = m_first;
@@ -1285,7 +1420,7 @@ namespace chrome
 
             if (type == field_type::boolean)
                 toggle_box(item);
-            else if (key != k_key_space || type == field_type::choice)
+            else if (key != k_key_space || type == field_type::choice || type == field_type::color3)
                 start_edit(m_current, std::min(m_cell, cell_count(type) - 1));
 
             return true;
@@ -1346,20 +1481,21 @@ namespace chrome
         const std::uint32_t black = 0x000000;
         const std::uint32_t white = 0xFFFFFF;
         const bool lit = focused();
-        std::uint32_t face = blend_colour(colours.panel, black, 0.14f);
+        std::uint32_t face = m_flat ? colours.panel : blend_colour(colours.panel, black, 0.14f);
         std::uint32_t edge = lit ? colours.accent : blend_colour(colours.title, black, 0.5f);
         std::uint32_t ink = colours.text;
         std::uint32_t dim = colours.text_dim;
 
         if (!enabled())
         {
-            face = blend_colour(colours.panel, colours.title, 0.5f);
+            face = m_flat ? colours.panel : blend_colour(colours.panel, colours.title, 0.5f);
             edge = blend_colour(colours.panel, black, 0.2f);
             ink = blend_colour(colours.text_dim, colours.panel, 0.45f);
             dim = ink;
         }
 
-        draw::rounded(dc, area(), k_radius, face, edge);
+        if (!m_flat)
+            draw::rounded(dc, area(), k_radius, face, edge);
 
         const dock_rect box = inner();
         draw::clip(dc, box);
@@ -1507,13 +1643,24 @@ namespace chrome
                 continue;
             }
 
-            if (field.type == field_type::color3 && at != nullptr)
+            // A colour is one bar of it, which the swatch covers while its picker is open.
+            if (field.type == field_type::color3)
             {
-                float rgb[3]{};
-                std::memcpy(rgb, at, sizeof(rgb));
-                const auto channel = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
-                const std::uint32_t colour = (channel(rgb[0]) << 16) | (channel(rgb[1]) << 8) | channel(rgb[2]);
-                draw::rounded(dc, swatch_rect(index), 3, colour, blend_colour(colours.title, black, 0.5f));
+                if (at != nullptr && !(m_editing && m_edit_row == index))
+                {
+                    float stored[3]{};
+                    std::memcpy(stored, at, sizeof(stored));
+                    const color_rgba shown = display_colour(field, stored);
+                    const auto channel = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                    const std::uint32_t colour = (channel(shown.r) << 16) | (channel(shown.g) << 8) | channel(shown.b);
+                    const bool over = hot() && !read_only && index == m_hover_row && m_hover_cell == 0;
+                    const bool cursor = lit && current;
+                    const dock_rect bar_area = cell_rect(index, 0);
+                    draw::rounded(dc, bar_area, k_cell_radius, colour,
+                        cursor ? colours.accent : over ? blend_colour(colours.accent, face, 0.4f) : blend_colour(colours.title, black, 0.5f));
+                }
+
+                continue;
             }
 
             const std::uint32_t cells = cell_count(field.type);
@@ -1595,7 +1742,7 @@ namespace chrome
                 if (field.type == field_type::u32)
                     std::snprintf(text, sizeof(text), "%.0f", value);
                 else
-                    std::snprintf(text, sizeof(text), field.type == field_type::quat ? "%.2f" : "%.3f", value);
+                    std::snprintf(text, sizeof(text), field.type == field_type::quat || field.degrees ? "%.2f" : "%.3f", value);
 
                 draw::text(dc, {text_left, cell.y, std::max(cell.x + cell.width - text_left - draw::px(4), 0), cell.height}, text, read_only ? dim : ink,
                     draw::text_ellipsis);
@@ -1606,9 +1753,11 @@ namespace chrome
         if (m_show_rule)
             draw::fill(dc, {split, box.y, 1, box.height}, rule);
 
-        // The list of a choice is painted over everything, by paint_overlay.
+        // The list of a choice and the picker of a colour are painted over everything, by paint_overlay.
         if (edit_type() == field_type::choice)
             m_choice.paint(dc);
+        else if (edit_type() == field_type::color3)
+            m_swatch.paint(dc);
         else if (m_editing)
             m_inner.paint(dc);
 

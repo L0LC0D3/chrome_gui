@@ -724,7 +724,7 @@ namespace chrome
         const std::int32_t indent = draw::px(k_indent);
         std::int32_t left = box.x + m_nodes[node].depth * indent + draw::px(2) + indent + draw::px(2);
 
-        if (m_icon != nullptr && m_icon(m_icon_user, node, m_nodes[node].expanded).kind != icon_kind::none)
+        if (m_icon != nullptr && has_picture(m_icon(m_icon_user, node, m_nodes[node].expanded)))
             left += std::max(row_height - draw::px(8), draw::px(8)) + draw::px(6);
 
         return {left, box.y + index * row_height, std::max(box.x + box.width - bar - columns_width() - left, 0), row_height};
@@ -1108,10 +1108,16 @@ namespace chrome
             {
                 const row_icon icon = m_icon(m_icon_user, id, item.expanded);
 
-                if (icon.kind != icon_kind::none)
+                if (has_picture(icon))
                 {
                     const std::int32_t size = std::max(row.height - draw::px(8), draw::px(8));
-                    draw::icon(dc, icon.kind, {text_left, row.y + (row.height - size) / 2, size, size}, lit && item.selected ? row_ink : faded(icon.colour));
+                    const dock_rect square{text_left, row.y + (row.height - size) / 2, size, size};
+
+                    if (icon.picture != 0 && m_picture != nullptr)
+                        m_picture(m_picture_user, dc, icon.picture, square, dimmed);
+                    else
+                        draw::icon(dc, icon.kind, square, lit && item.selected ? row_ink : faded(icon.colour));
+
                     text_left += size + draw::px(6);
                 }
             }
