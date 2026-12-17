@@ -2690,8 +2690,8 @@ namespace chrome
         RECT client{};
         GetClientRect(window, &client);
         const panel_id active = m_model.active_tab(group);
-        const int frame = body_frame();
         const int header = m_model.header_height(group);
+        const int frame = !m_chrome_shown && header == 0 && active != k_no_panel && m_kind[active] == panel_kind::viewport ? 0 : body_frame();
         const int top = header + (header > 0 ? body_gap() : 0);
         const int body = std::max<int>(client.bottom - top - frame, 0);
         const int body_width = std::max<int>(client.right - 2 * frame, 0);
