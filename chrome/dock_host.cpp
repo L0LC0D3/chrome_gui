@@ -2,6 +2,7 @@
 
 #include <chrome/theme.hpp>
 #include <chrome/window_title.hpp>
+#include <chrome/zone_hooks.hpp>
 #include <chrome/controls/core/draw.hpp>
 #include <chrome/controls/core/tab_style.hpp>
 
@@ -452,33 +453,54 @@ namespace chrome
                     break;
 
                 PAINTSTRUCT paint;
-                const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
+                HDC dc = nullptr;
                 RECT client{};
-                GetClientRect(window, &client);
-                const int width = std::max<int>(client.right, 1);
-                const int height = std::max<int>(client.bottom, 1);
-                const HDC buffer = CreateCompatibleDC(dc);
-                const HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
-                const HGDIOBJ old_bitmap = SelectObject(buffer, bitmap);
-                fill(buffer, client, theme().panel);
+                int width = 1;
+                int height = 1;
+                HDC buffer = nullptr;
+
+                {
+                    CHROME_ZONE("panel backbuffer");
+                    dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
+                    GetClientRect(window, &client);
+                    width = std::max<int>(client.right, 1);
+                    height = std::max<int>(client.bottom, 1);
+                    buffer = static_cast<HDC>(host.m_panel_buffer[id].acquire(dc, width, height));
+
+                    if (buffer != nullptr)
+                        fill(buffer, client, theme().panel);
+                    else
+                        fill(dc, client, theme().panel);
+                }
+
+                const HDC target = buffer != nullptr ? buffer : dc;
 
                 if (content != nullptr)
                 {
-                    const HGDIOBJ old_font = SelectObject(buffer, g_font);
-                    SetBkMode(buffer, TRANSPARENT);
-                    SetTextColor(buffer, colour_of(theme().text));
-                    const draw::frame shapes(buffer);
-                    content->on_paint(buffer, client.right, client.bottom);
-                    SelectObject(buffer, old_font);
+                    const HGDIOBJ old_font = SelectObject(target, g_font);
+                    SetBkMode(target, TRANSPARENT);
+                    SetTextColor(target, colour_of(theme().text));
+                    const draw::frame shapes(target);
+                    content->on_paint(target, client.right, client.bottom);
+                    SelectObject(target, old_font);
                 }
 
-                BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
-                SelectObject(buffer, old_bitmap);
-                DeleteObject(bitmap);
-                DeleteDC(buffer);
+                {
+                    CHROME_ZONE("panel blit");
 
-                if (message == WM_PAINT)
-                    EndPaint(window, &paint);
+                    if (buffer != nullptr)
+                    {
+                        const RECT copy = message == WM_PAINT ? paint.rcPaint : client;
+                        const int cw = std::max<int>(copy.right - copy.left, 0);
+                        const int ch = std::max<int>(copy.bottom - copy.top, 0);
+
+                        if (cw > 0 && ch > 0)
+                            BitBlt(dc, copy.left, copy.top, cw, ch, buffer, copy.left, copy.top, SRCCOPY);
+                    }
+
+                    if (message == WM_PAINT)
+                        EndPaint(window, &paint);
+                }
 
                 return message == WM_PRINTCLIENT ? 1 : 0;
             }
@@ -908,15 +930,15 @@ namespace chrome
             case WM_PAINT:
             case WM_PRINTCLIENT:
             {
+                CHROME_ZONE("group paint");
                 PAINTSTRUCT paint;
                 const HDC screen_dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
 
                 // Everything is drawn off screen and copied in one go, so a repaint never shows a half drawn strip.
-                const HDC dc = CreateCompatibleDC(screen_dc);
-                const HBITMAP back = CreateCompatibleBitmap(screen_dc, std::max<LONG>(client.right, 1), std::max<LONG>(client.bottom, 1));
-                const HGDIOBJ old_back = SelectObject(dc, back);
+                const HDC cached = static_cast<HDC>(host.m_group_buffer[group].acquire(screen_dc, client.right, client.bottom));
+                const HDC dc = cached != nullptr ? cached : screen_dc;
                 fill(dc, client, well_colour());
 
                 RECT strip = client;
@@ -1025,12 +1047,13 @@ namespace chrome
                 }
 
                 SelectObject(dc, previous);
-                const RECT copy = message == WM_PAINT ? paint.rcPaint : client;
-                BitBlt(screen_dc, copy.left, copy.top, copy.right - copy.left, copy.bottom - copy.top, dc,
-                    copy.left, copy.top, SRCCOPY);
-                SelectObject(dc, old_back);
-                DeleteObject(back);
-                DeleteDC(dc);
+
+                if (cached != nullptr)
+                {
+                    const RECT copy = message == WM_PAINT ? paint.rcPaint : client;
+                    BitBlt(screen_dc, copy.left, copy.top, copy.right - copy.left, copy.bottom - copy.top, dc,
+                        copy.left, copy.top, SRCCOPY);
+                }
 
                 if (message == WM_PAINT)
                     EndPaint(window, &paint);
@@ -1912,15 +1935,15 @@ namespace chrome
             case WM_PAINT:
             case WM_PRINTCLIENT:
             {
+                CHROME_ZONE("menubar paint");
                 PAINTSTRUCT paint;
                 const HDC dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
                 RECT client{};
                 GetClientRect(window, &client);
                 const int width = std::max<int>(client.right, 1);
                 const int height = std::max<int>(client.bottom, 1);
-                const HDC buffer = CreateCompatibleDC(dc);
-                const HBITMAP bitmap = CreateCompatibleBitmap(dc, width, height);
-                const HGDIOBJ old_bitmap = SelectObject(buffer, bitmap);
+                const HDC cached = static_cast<HDC>(host.m_menubar_buffer.acquire(dc, width, height));
+                const HDC buffer = cached != nullptr ? cached : dc;
 
                 vgradient(buffer, client, lighter(theme().title, 0.07f), shaded(theme().title, 0.12f));
                 fill(buffer, RECT{0, client.bottom - 1, client.right, client.bottom}, shaded(theme().title, 0.45f));
@@ -2001,10 +2024,9 @@ namespace chrome
                 }
 
                 SelectObject(buffer, previous);
-                BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
-                SelectObject(buffer, old_bitmap);
-                DeleteObject(bitmap);
-                DeleteDC(buffer);
+
+                if (cached != nullptr)
+                    BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
 
                 if (message == WM_PAINT)
                     EndPaint(window, &paint);
@@ -2288,6 +2310,67 @@ namespace chrome
 
         // The one target, which every window of the dock takes files with. Null until the host is created, or without OLE.
         IDropTarget* g_files_target = nullptr;
+    }
+
+    void* dock_host::paint_buffer::acquire(void* target_dc, std::int32_t w, std::int32_t h) noexcept
+    {
+        const std::int32_t need_w = std::max<std::int32_t>(w, 1);
+        const std::int32_t need_h = std::max<std::int32_t>(h, 1);
+
+        if (dc == nullptr)
+        {
+            dc = CreateCompatibleDC(static_cast<HDC>(target_dc));
+
+            if (dc == nullptr)
+                return nullptr;
+        }
+
+        const bool grow = need_w > width || need_h > height;
+        const bool shrink = (need_w * 2 < width && width > 256) || (need_h * 2 < height && height > 256);
+
+        if (bitmap == nullptr || grow || shrink)
+        {
+            if (bitmap != nullptr)
+            {
+                SelectObject(static_cast<HDC>(dc), static_cast<HGDIOBJ>(previous));
+                DeleteObject(static_cast<HBITMAP>(bitmap));
+                bitmap = nullptr;
+                previous = nullptr;
+            }
+
+            bitmap = CreateCompatibleBitmap(static_cast<HDC>(target_dc), need_w, need_h);
+
+            if (bitmap == nullptr)
+            {
+                width = 0;
+                height = 0;
+                return nullptr;
+            }
+
+            previous = SelectObject(static_cast<HDC>(dc), static_cast<HBITMAP>(bitmap));
+            width = need_w;
+            height = need_h;
+        }
+
+        return dc;
+    }
+
+    void dock_host::paint_buffer::release() noexcept
+    {
+        if (dc != nullptr && bitmap != nullptr)
+        {
+            SelectObject(static_cast<HDC>(dc), static_cast<HGDIOBJ>(previous));
+            DeleteObject(static_cast<HBITMAP>(bitmap));
+        }
+
+        if (dc != nullptr)
+            DeleteDC(static_cast<HDC>(dc));
+
+        dc = nullptr;
+        bitmap = nullptr;
+        previous = nullptr;
+        width = 0;
+        height = 0;
     }
 
     bool dock_host::create(void* main_window, void* instance) noexcept
@@ -2970,9 +3053,9 @@ namespace chrome
     {
         if (!m_timer_on && m_root_host[0] != nullptr)
         {
-            // The default timer tick is 15.6 ms, which makes an animation step unevenly. 1 ms makes the 10 ms timer keep time.
+            // 1 ms timer resolution lets the 16 ms animation timer fire steadily without blocking the UI loop on DwmFlush.
             timeBeginPeriod(1);
-            m_timer_on = SetTimer(static_cast<HWND>(m_root_host[0]), 1, 10, nullptr) != 0;
+            m_timer_on = SetTimer(static_cast<HWND>(m_root_host[0]), 1, 16, nullptr) != 0;
 
             if (!m_timer_on)
                 timeEndPeriod(1);
@@ -2981,40 +3064,42 @@ namespace chrome
 
     void dock_host::tick() noexcept
     {
-        // Wait for the display to be ready for a frame. A plain timer wakes at uneven times (a frame every 10 or 20 ms), which
-        // shows as stutter, and waking with the display gives every step the same length.
-        DwmFlush();
+        CHROME_ZONE("dock tick");
 
         static constexpr float k_slide_ms = 180.0f;
         const std::uint64_t now = GetTickCount64();
         bool busy = false;
 
-        for (node_id n = 0; n < dock_model::k_max_nodes; ++n)
         {
-            tween& slide = m_tween[n];
+            CHROME_ZONE("dock tweens");
 
-            if (!slide.active)
-                continue;
-
-            if (m_group[n] == nullptr)
+            for (node_id n = 0; n < dock_model::k_max_nodes; ++n)
             {
-                slide.active = false;
-                continue;
+                tween& slide = m_tween[n];
+
+                if (!slide.active)
+                    continue;
+
+                if (m_group[n] == nullptr)
+                {
+                    slide.active = false;
+                    continue;
+                }
+
+                const float u = std::min(static_cast<float>(now - slide.start) / k_slide_ms, 1.0f);
+                const float eased = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+                const auto mix = [eased](std::int32_t from, std::int32_t to) {
+                    return from + static_cast<std::int32_t>(std::lround(static_cast<float>(to - from) * eased));
+                };
+                const dock_rect rect{mix(slide.from.x, slide.to.x), mix(slide.from.y, slide.to.y),
+                    mix(slide.from.width, slide.to.width), mix(slide.from.height, slide.to.height)};
+                dock_host_access::apply_group_rect(*this, n, rect);
+
+                if (u >= 1.0f)
+                    slide.active = false;
+                else
+                    busy = true;
             }
-
-            const float u = std::min(static_cast<float>(now - slide.start) / k_slide_ms, 1.0f);
-            const float eased = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
-            const auto mix = [eased](std::int32_t from, std::int32_t to) {
-                return from + static_cast<std::int32_t>(std::lround(static_cast<float>(to - from) * eased));
-            };
-            const dock_rect rect{mix(slide.from.x, slide.to.x), mix(slide.from.y, slide.to.y),
-                mix(slide.from.width, slide.to.width), mix(slide.from.height, slide.to.height)};
-            dock_host_access::apply_group_rect(*this, n, rect);
-
-            if (u >= 1.0f)
-                slide.active = false;
-            else
-                busy = true;
         }
 
         if (m_resize_pending)
@@ -3068,20 +3153,31 @@ namespace chrome
             if (!m_frames[p])
                 continue;
 
-            const bool more = m_content[p] != nullptr && m_content[p]->on_frame(now);
+            bool more = false;
+            {
+                CHROME_ZONE("dock on_frame");
+                more = m_content[p] != nullptr && m_content[p]->on_frame(now);
+            }
             m_frames[p] = more;
 
             // Paint now. A paint message queues behind the other input, so the frame would land late and unevenly.
             if (p < m_model.panel_count() && (m_content[p] == nullptr || m_content[p]->frame_dirty()))
+            {
+                CHROME_ZONE("dock redraw");
                 RedrawWindow(static_cast<HWND>(m_model.handle_of(p)), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            }
             busy = busy || more;
         }
 
-        busy = step_strips() || busy;
+        {
+            CHROME_ZONE("dock strips");
+            busy = step_strips() || busy;
+        }
 
         // A drag asks the panel under it again while the pointer rests, so a list can scroll as it is held at its edge.
         if (m_dnd.active)
         {
+            CHROME_ZONE("dock dnd_poll");
             busy = true;
 
             if (now - m_dnd.stamp >= 40)
@@ -3336,8 +3432,12 @@ namespace chrome
 
             POINT at{rects[index].left, rects[index].bottom};
             ClientToScreen(bar, &at);
-            const UINT chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
-                at.x, at.y, static_cast<HWND>(m_main), nullptr));
+            UINT chosen = 0;
+            {
+                CHROME_ZONE_IDLE("menu modal");
+                chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+                    at.x, at.y, static_cast<HWND>(m_main), nullptr));
+            }
 
             if (t.hook != nullptr)
                 UnhookWindowsHookEx(t.hook);
@@ -3398,8 +3498,12 @@ namespace chrome
         // The menu hangs from the button's right edge, so it stays inside the window.
         POINT at{button.right, button.bottom};
         ClientToScreen(bar, &at);
-        const UINT chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
-            at.x, at.y, static_cast<HWND>(m_main), nullptr));
+        UINT chosen = 0;
+        {
+            CHROME_ZONE_IDLE("menu modal");
+            chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+                at.x, at.y, static_cast<HWND>(m_main), nullptr));
+        }
         DestroyMenu(popup);
         m_layouts_open = false;
         m_layouts_hot = false;
@@ -3421,8 +3525,12 @@ namespace chrome
         fill_menu(popup, menu);
         POINT at{x, y};
         ClientToScreen(window, &at);
-        const UINT chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-            at.x, at.y, window, nullptr));
+        UINT chosen = 0;
+        {
+            CHROME_ZONE_IDLE("menu modal");
+            chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                at.x, at.y, window, nullptr));
+        }
         DestroyMenu(popup);
         (void)run_command(chosen);
     }
@@ -3845,8 +3953,12 @@ namespace chrome
 
         POINT at{x, y};
         ClientToScreen(window, &at);
-        const UINT chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-            at.x, at.y, window, nullptr));
+        UINT chosen = 0;
+        {
+            CHROME_ZONE_IDLE("menu modal");
+            chosen = static_cast<UINT>(TrackPopupMenuEx(popup, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                at.x, at.y, window, nullptr));
+        }
         DestroyMenu(popup);
         return chosen >= 1 && chosen <= count ? static_cast<std::int32_t>(chosen) - 1 : -1;
     }
@@ -4042,6 +4154,8 @@ namespace chrome
 
     void dock_host::drag_update(std::int32_t x, std::int32_t y) noexcept
     {
+        CHROME_ZONE("dnd update");
+
         if (!m_dnd.active)
             return;
 
@@ -4154,6 +4268,8 @@ namespace chrome
 
     drop_effect dock_host::drag_finish(bool drop) noexcept
     {
+        CHROME_ZONE("dnd drop");
+
         if (!m_dnd.active)
             return drop_effect::none;
 
@@ -4208,6 +4324,8 @@ namespace chrome
 
     drop_effect dock_host::file_drag_over(const wchar_t* files, std::int32_t x, std::int32_t y, std::uint32_t keys) noexcept
     {
+        CHROME_ZONE("ole drag");
+
         if (m_main == nullptr || files == nullptr)
             return drop_effect::none;
 
@@ -4278,6 +4396,8 @@ namespace chrome
 
     drop_effect dock_host::file_drag_drop(std::int32_t x, std::int32_t y, std::uint32_t keys) noexcept
     {
+        CHROME_ZONE("ole drop");
+
         if (!m_dnd.active || !m_dnd.external)
             return drop_effect::none;
 

@@ -7,6 +7,7 @@
 #include <chrome/controls/core/text_field.hpp>
 #include <chrome/theme.hpp>
 #include <chrome/window_title.hpp>
+#include <chrome/zone_hooks.hpp>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -390,24 +391,27 @@ namespace chrome
 
         MSG message;
         bool quit = false;
-
-        while (!p.done)
         {
-            const BOOL got = GetMessageW(&message, nullptr, 0, 0);
+            CHROME_ZONE_IDLE("text prompt");
 
-            if (got == 0)
+            while (!p.done)
             {
-                // The editor is closing. The quit goes on to its own loop.
-                PostQuitMessage(static_cast<int>(message.wParam));
-                quit = true;
-                break;
+                const BOOL got = GetMessageW(&message, nullptr, 0, 0);
+
+                if (got == 0)
+                {
+                    // The editor is closing. The quit goes on to its own loop.
+                    PostQuitMessage(static_cast<int>(message.wParam));
+                    quit = true;
+                    break;
+                }
+
+                if (got < 0)
+                    break;
+
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
             }
-
-            if (got < 0)
-                break;
-
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
         }
 
         (void)quit;

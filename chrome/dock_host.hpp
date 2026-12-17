@@ -223,6 +223,23 @@ namespace chrome
             panel_id panel{k_no_panel};
         };
 
+        struct paint_buffer
+        {
+            void* dc{nullptr};
+            void* bitmap{nullptr};
+            void* previous{nullptr};
+            std::int32_t width{0};
+            std::int32_t height{0};
+
+            ~paint_buffer() noexcept { release(); }
+            paint_buffer() noexcept = default;
+            paint_buffer(const paint_buffer&) = delete;
+            paint_buffer& operator=(const paint_buffer&) = delete;
+
+            [[nodiscard]] void* acquire(void* target_dc, std::int32_t w, std::int32_t h) noexcept;
+            void release() noexcept;
+        };
+
         void refresh_area(root_id root) noexcept;
         void refresh_all_areas() noexcept;
         void layout_root(root_id root) noexcept;
@@ -370,6 +387,9 @@ namespace chrome
         [[nodiscard]] static bool is_strip(panel_id panel) noexcept { return panel >= dock_model::k_max_panels && panel < k_slots; }
 
         panel_slot m_slot[k_slots]{};
+        paint_buffer m_panel_buffer[k_slots]{};
+        paint_buffer m_group_buffer[dock_model::k_max_nodes]{};
+        paint_buffer m_menubar_buffer{};
         panel_content* m_content[k_slots]{};
         panel_kind m_kind[k_slots]{};
         bool m_shown[dock_model::k_max_panels]{};

@@ -6,6 +6,7 @@
 #include <chrome/controls/core/draw.hpp>
 #include <chrome/theme.hpp>
 #include <chrome/window_title.hpp>
+#include <chrome/zone_hooks.hpp>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -453,23 +454,26 @@ namespace chrome
         SetTimer(d.window, k_timer, k_timer_ms, nullptr);
 
         MSG message;
-
-        while (!d.done)
         {
-            const BOOL got = GetMessageW(&message, nullptr, 0, 0);
+            CHROME_ZONE_IDLE("modal dialog");
 
-            if (got == 0)
+            while (!d.done)
             {
-                // The editor is closing. The quit goes on to its own loop.
-                PostQuitMessage(static_cast<int>(message.wParam));
-                break;
+                const BOOL got = GetMessageW(&message, nullptr, 0, 0);
+
+                if (got == 0)
+                {
+                    // The editor is closing. The quit goes on to its own loop.
+                    PostQuitMessage(static_cast<int>(message.wParam));
+                    break;
+                }
+
+                if (got < 0)
+                    break;
+
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
             }
-
-            if (got < 0)
-                break;
-
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
         }
 
         KillTimer(d.window, k_timer);

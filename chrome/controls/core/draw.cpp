@@ -229,6 +229,13 @@ namespace chrome::draw
         info.bmiHeader.biCompression = BI_RGB;
 
         const HDC target = static_cast<HDC>(dc);
+
+        if (area.width == static_cast<std::int32_t>(width) && area.height == static_cast<std::int32_t>(height))
+        {
+            SetDIBitsToDevice(target, area.x, area.y, width, height, 0, 0, 0, height, bgra, &info, DIB_RGB_COLORS);
+            return;
+        }
+
         const int saved_mode = SetStretchBltMode(target, HALFTONE);
         SetBrushOrgEx(target, 0, 0, nullptr);
         StretchDIBits(target, area.x, area.y, area.width, area.height, 0, 0, static_cast<int>(width), static_cast<int>(height), bgra, &info, DIB_RGB_COLORS,
