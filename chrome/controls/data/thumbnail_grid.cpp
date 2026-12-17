@@ -199,23 +199,6 @@ namespace chrome
         recount();
     }
 
-    dock_rect thumbnail_grid::inner() const noexcept
-    {
-        const std::int32_t edge = draw::px(1);
-        return {area().x + edge, area().y + edge, std::max(area().width - 2 * edge, 0), std::max(area().height - 2 * edge, 0)};
-    }
-
-    std::int32_t thumbnail_grid::card_height() const noexcept
-    {
-        const std::int32_t image = draw::px(m_tile) - 2 * draw::px(k_card_pad);
-        return draw::px(k_card_pad) + image + draw::px(4) + draw::px(k_label_height) + draw::px(4);
-    }
-
-    std::int32_t thumbnail_grid::row_step() const noexcept
-    {
-        return card_height() + draw::px(k_gap);
-    }
-
     namespace
     {
         // How many tiles of a width fit in a space, with the gap between them.
@@ -225,20 +208,86 @@ namespace chrome
         }
     }
 
+    dock_rect thumbnail_grid::inner() const noexcept
+    {
+        const std::int32_t edge = draw::px(1);
+        return {area().x + edge, area().y + edge, std::max(area().width - 2 * edge, 0), std::max(area().height - 2 * edge, 0)};
+    }
+
+    thumbnail_grid::grid_metrics thumbnail_grid::metrics() const noexcept
+    {
+        const dock_rect box = inner();
+        const std::int32_t pad = draw::px(k_pad);
+        const std::int32_t gap = draw::px(k_gap);
+        const std::int32_t base = draw::px(m_tile);
+        const std::int32_t min_card = draw::px(k_min_tile);
+
+        const auto compute = [&](std::int32_t bar_w) noexcept {
+            grid_metrics m;
+            m.bar = bar_w > 0;
+            m.gap = gap;
+            const std::int32_t avail = std::max(box.width - bar_w - 2 * pad, min_card);
+
+            if (m_fill_width)
+            {
+                std::int32_t cols = std::max((avail + gap + base / 2) / std::max(base + gap, 1), 1);
+
+                while (cols > 1 && (avail - (cols - 1) * gap) / cols < min_card)
+                    --cols;
+
+                m.cols = cols;
+                m.card_w = std::max((avail - (cols - 1) * gap) / cols, min_card);
+                m.rem = cols > 1 ? std::max(avail - (cols * m.card_w + (cols - 1) * gap), 0) : 0;
+            }
+            else
+            {
+                m.cols = fit(avail, base, gap);
+                m.card_w = base;
+                m.rem = 0;
+            }
+
+            const std::int32_t image = m.card_w - 2 * draw::px(k_card_pad);
+            m.card_h = draw::px(k_card_pad) + image + draw::px(4) + draw::px(k_label_height) + draw::px(4);
+            m.step = m.card_h + gap;
+            return m;
+        };
+
+        grid_metrics m = compute(0);
+
+        if (m_count > 0)
+        {
+            const std::int32_t rows = (static_cast<std::int32_t>(m_count) + m.cols - 1) / m.cols;
+
+            if (2 * pad + rows * m.step - gap > box.height)
+                m = compute(draw::px(k_bar_column));
+        }
+
+        return m;
+    }
+
+    std::int32_t thumbnail_grid::col_x(const grid_metrics& m, std::int32_t col) const noexcept
+    {
+        return inner().x + draw::px(k_pad) + col * (m.card_w + m.gap) + std::min(col, m.rem);
+    }
+
+    std::int32_t thumbnail_grid::card_height() const noexcept
+    {
+        return metrics().card_h;
+    }
+
+    std::int32_t thumbnail_grid::row_step() const noexcept
+    {
+        return metrics().step;
+    }
+
     bool thumbnail_grid::bar_needed() const noexcept
     {
-        if (m_count == 0)
-            return false;
-
-        const std::int32_t cols = fit(inner().width - 2 * draw::px(k_pad), draw::px(m_tile), draw::px(k_gap));
-        const std::int32_t rows = (static_cast<std::int32_t>(m_count) + cols - 1) / cols;
-        return 2 * draw::px(k_pad) + rows * row_step() - draw::px(k_gap) > inner().height;
+        return metrics().bar;
     }
 
     std::int32_t thumbnail_grid::columns() const noexcept
     {
-        const std::int32_t bar = bar_needed() ? draw::px(k_bar_column) : 0;
-        return fit(inner().width - bar - 2 * draw::px(k_pad), draw::px(m_tile), draw::px(k_gap));
+        return metrics().cols;
     }
 
     std::int32_t thumbnail_grid::content_height() const noexcept
@@ -246,9 +295,9 @@ namespace chrome
         if (m_count == 0)
             return 0;
 
-        const std::int32_t cols = columns();
-        const std::int32_t rows = (static_cast<std::int32_t>(m_count) + cols - 1) / cols;
-        return 2 * draw::px(k_pad) + rows * row_step() - draw::px(k_gap);
+        const grid_metrics m = metrics();
+        const std::int32_t rows = (static_cast<std::int32_t>(m_count) + m.cols - 1) / m.cols;
+        return 2 * draw::px(k_pad) + rows * m.step - m.gap;
     }
 
     std::int32_t thumbnail_grid::max_scroll() const noexcept
@@ -276,17 +325,10 @@ namespace chrome
 
     dock_rect thumbnail_grid::card_area(std::int32_t index) const noexcept
     {
-        const dock_rect box = inner();
-        const std::int32_t bar = bar_needed() ? draw::px(k_bar_column) : 0;
-        const std::int32_t cols = columns();
-        const std::int32_t card = draw::px(m_tile);
-        const std::int32_t gap = draw::px(k_gap);
-        const std::int32_t used = cols * card + (cols - 1) * gap;
-        // The tiles start at the left edge, so a wide panel is not left with an empty strip on each side.
-        (void)used;
-        (void)bar;
-        const std::int32_t left = box.x + draw::px(k_pad);
-        return {left + (index % cols) * (card + gap), box.y + draw::px(k_pad) + (index / cols) * row_step() - m_scroll, card, card_height()};
+        const grid_metrics m = metrics();
+        const std::int32_t col = index % m.cols;
+        const std::int32_t row = index / m.cols;
+        return {col_x(m, col), inner().y + draw::px(k_pad) + row * m.step - m_scroll, m.card_w, m.card_h};
     }
 
     dock_rect thumbnail_grid::label_area(std::uint32_t index) const noexcept
@@ -312,26 +354,36 @@ namespace chrome
         if (m_count == 0 || y < box.y || y >= box.y + box.height || x < box.x || x >= box.x + box.width)
             return k_none;
 
-        if (bar_needed() && x >= bar_left())
+        const grid_metrics m = metrics();
+
+        if (m.bar && x >= bar_left())
             return k_none;
 
-        const std::int32_t cols = columns();
-        const dock_rect first = card_area(0);
-        const std::int32_t col_step = first.width + draw::px(k_gap);
-        const std::int32_t col = (x - first.x) / col_step;
-        const std::int32_t row = (y - first.y + row_step() * 4096) / row_step() - 4096;
+        const std::int32_t top_y = box.y + draw::px(k_pad) - m_scroll;
+        const std::int32_t row = (y - top_y + m.step * 4096) / m.step - 4096;
 
-        if (x < first.x || col >= cols || row < 0)
+        if (row < 0)
             return k_none;
 
-        const std::int32_t index = row * cols + col;
+        const std::int32_t card_y = top_y + row * m.step;
 
-        if (index >= static_cast<std::int32_t>(m_count))
+        if (y < card_y || y >= card_y + m.card_h)
             return k_none;
 
-        const dock_rect card = card_area(index);
-        const bool inside = x >= card.x && x < card.x + card.width && y >= card.y && y < card.y + card.height;
-        return inside ? index : k_none;
+        for (std::int32_t col = 0; col < m.cols; ++col)
+        {
+            const std::int32_t index = row * m.cols + col;
+
+            if (index >= static_cast<std::int32_t>(m_count))
+                return k_none;
+
+            const std::int32_t cx = col_x(m, col);
+
+            if (x >= cx && x < cx + m.card_w)
+                return index;
+        }
+
+        return k_none;
     }
 
     void thumbnail_grid::set_scroll(std::int32_t scroll) noexcept
@@ -809,23 +861,21 @@ namespace chrome
                 draw::text(dc, box, m_empty, colours.text_dim, draw::text_center);
         }
 
-        const std::int32_t cols = columns();
-        const std::int32_t step = row_step();
-        const std::int32_t first_row = std::max(m_scroll - draw::px(k_pad), 0) / std::max(step, 1);
-        const std::int32_t last_row = (m_scroll + box.height) / std::max(step, 1);
-
-        // Where the first tile is, and how far apart the others are, worked out once for the whole paint.
-        const dock_rect origin = card_area(0);
-        const std::int32_t across = origin.width + draw::px(k_gap);
+        const grid_metrics m = metrics();
+        const std::int32_t first_row = std::max(m_scroll - draw::px(k_pad), 0) / std::max(m.step, 1);
+        const std::int32_t last_row = (m_scroll + box.height) / std::max(m.step, 1);
+        const std::int32_t origin_y = box.y + draw::px(k_pad) - m_scroll;
 
         // Hovered and selected tiles last, so their shadows fall on the others and not under them.
         for (int pass = 0; pass < 2; ++pass)
         {
             for (std::int32_t row = first_row; row <= last_row; ++row)
             {
-                for (std::int32_t col = 0; col < cols; ++col)
+                const std::int32_t y = origin_y + row * m.step;
+
+                for (std::int32_t col = 0; col < m.cols; ++col)
                 {
-                    const std::int32_t index = row * cols + col;
+                    const std::int32_t index = row * m.cols + col;
 
                     if (index >= static_cast<std::int32_t>(m_count))
                         break;
@@ -833,7 +883,7 @@ namespace chrome
                     const bool raised = is_selected(static_cast<std::uint32_t>(index)) || (hot() && index == m_hover);
 
                     if ((pass == 1) == raised)
-                        paint_card(dc, index, {origin.x + col * across, origin.y + row * step, origin.width, origin.height}, lit);
+                        paint_card(dc, index, {col_x(m, col), y, m.card_w, m.card_h}, lit);
                 }
             }
         }

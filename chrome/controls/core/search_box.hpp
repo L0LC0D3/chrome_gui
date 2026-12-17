@@ -62,6 +62,7 @@ namespace chrome
 
         // A chip. The label has to outlive the box. Returns its number, or -1 when there are no more places.
         std::int32_t add_chip(const char* label) noexcept;
+        search_box& clear_chips() noexcept;
         search_box& set_chip_active(std::uint32_t index, bool active) noexcept;
         // A number shown after the label, such as how many things the chip would let through. -1 shows none.
         search_box& set_chip_count(std::uint32_t index, std::int32_t count) noexcept;

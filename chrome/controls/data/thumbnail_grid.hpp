@@ -63,6 +63,8 @@ namespace chrome
         thumbnail_grid& set_tile_size(std::int32_t size) noexcept;
         // Whether Ctrl and the wheel change the size of the tiles. On by default.
         thumbnail_grid& set_zoomable(bool zoomable) noexcept { m_zoomable = zoomable; return *this; }
+        // Stretches tiles slightly to fill the row width evenly, avoiding trailing empty space on the right. Off by default.
+        thumbnail_grid& set_fill_width(bool fill) noexcept { m_fill_width = fill; invalidate(); return *this; }
         // Shown in the middle of the grid while it has no tiles. Null for nothing.
         thumbnail_grid& set_empty_text(const char* text) noexcept { m_empty = text; return *this; }
         // What it is called, such as in a status line.
@@ -140,8 +142,21 @@ namespace chrome
             std::int32_t travel{0};
         };
 
+        struct grid_metrics
+        {
+            bool bar{false};
+            std::int32_t cols{1};
+            std::int32_t card_w{0};
+            std::int32_t card_h{0};
+            std::int32_t step{0};
+            std::int32_t gap{0};
+            std::int32_t rem{0};
+        };
+
         // The inside of the frame, which holds the tiles and the bar.
         [[nodiscard]] dock_rect inner() const noexcept;
+        [[nodiscard]] grid_metrics metrics() const noexcept;
+        [[nodiscard]] std::int32_t col_x(const grid_metrics& m, std::int32_t col) const noexcept;
         [[nodiscard]] std::int32_t columns() const noexcept;
         [[nodiscard]] std::int32_t card_height() const noexcept;
         // The step from one row of tiles to the next.
@@ -184,6 +199,7 @@ namespace chrome
         std::uint32_t m_rows{3};
         std::int32_t m_tile{96};
         bool m_zoomable{true};
+        bool m_fill_width{false};
         grid_select_mode m_mode{grid_select_mode::single};
 
         std::uint64_t m_bits[k_words]{};

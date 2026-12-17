@@ -77,9 +77,24 @@ namespace chrome
         if (m_chip_count >= k_max_chips)
             return -1;
 
+        m_chips[m_chip_count] = chip{};
         m_chips[m_chip_count].label = label;
         invalidate();
         return static_cast<std::int32_t>(m_chip_count++);
+    }
+
+    search_box& search_box::clear_chips() noexcept
+    {
+        for (std::uint32_t i = 0; i < m_chip_count; ++i)
+            m_chips[i] = chip{};
+
+        m_chip_count = 0;
+
+        if (m_hover.kind == target_kind::chip)
+            m_hover = {};
+
+        invalidate();
+        return *this;
     }
 
     search_box& search_box::set_chip_active(std::uint32_t index, bool active) noexcept
