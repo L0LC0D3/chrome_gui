@@ -1151,7 +1151,7 @@ namespace chrome
     // The palettes of the two demos. Kind 0 to 2 are the nodes the buttons add.
     void data_controls_panel::graph_palette(std::uint32_t demo, std::uint32_t kind, graph_node_desc& out) noexcept
     {
-        out = {};
+        out = graph_node_desc{};
 
         if (demo == 0)
         {

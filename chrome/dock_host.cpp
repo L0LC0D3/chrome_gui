@@ -2830,7 +2830,7 @@ namespace chrome
                 // The name shows in the taskbar and in Alt+Tab.
                 wchar_t title[128]{};
                 widen(m_model.title_of(m_model.active_tab(n)), title, 64);
-                wcsncat_s(title, g_title_suffix, _TRUNCATE);
+                wcsncat_s(title, 128, g_title_suffix, _TRUNCATE);
                 append_window_title_tail(title, 128);
                 SetWindowTextW(static_cast<HWND>(m_root_top[r]), title);
             }
