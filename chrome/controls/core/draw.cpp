@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
+#include <optional>
 
 // GDI+ draws what GDI cannot smooth. Its headers want the min and max of the windows headers.
 namespace Gdiplus
@@ -62,18 +64,90 @@ namespace chrome::draw
             return Gdiplus::Color(255, (colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF);
         }
 
+        // GetClipRgn distinguishes the application clip from the DC's visible region. A null region represents no clip.
+        [[nodiscard]] bool capture_clip(HDC dc, HRGN& region) noexcept
+        {
+            region = CreateRectRgn(0, 0, 0, 0);
+            if (region == nullptr)
+                return false;
+
+            const int result = GetClipRgn(dc, region);
+            if (result != 1)
+            {
+                DeleteObject(region);
+                region = nullptr;
+            }
+            return result >= 0;
+        }
+
+        void restore_clip(HDC dc, HRGN& region) noexcept
+        {
+            SelectClipRgn(dc, region);
+            if (region != nullptr)
+                DeleteObject(region);
+            region = nullptr;
+        }
+
+        [[nodiscard]] bool copy_clip(HRGN source, HRGN& region) noexcept
+        {
+            if (source == nullptr)
+            {
+                region = nullptr;
+                return true;
+            }
+            region = CreateRectRgn(0, 0, 0, 0);
+            if (region == nullptr)
+                return false;
+            if (CombineRgn(region, source, nullptr, RGN_COPY) != ERROR)
+                return true;
+            DeleteObject(region);
+            region = nullptr;
+            return false;
+        }
+
         // The graphics object shared by the shapes of one paint, while a draw::frame is alive.
         struct shared_graphics
         {
             HDC dc{nullptr};
-            Gdiplus::Graphics* graphics{nullptr};
+            std::optional<Gdiplus::Graphics> graphics;
             bool active{false};
+            HRGN frame_clip{nullptr};
+            bool frame_clip_saved{false};
+            bool frame_had_clip{false};
             std::int32_t depth{0};
             bool pushed[8]{};
             Gdiplus::GraphicsContainer containers[8]{};
+            HRGN clips[8]{};
+            HRGN applied[8]{};
+            HDC clip_dc[8]{};
+            bool clip_saved[8]{};
         };
 
-        shared_graphics g_shared;
+        thread_local shared_graphics g_base;
+        thread_local shared_graphics* g_shared = &g_base;
+
+        // On a compatible bitmap, GDI+ may remove the DC's application region while drawing. Keep the intended
+        // region for each level so nested clips and subsequent GDI drawing see the same bounds as GDI+.
+        [[nodiscard]] bool intended_clip(HDC dc, HRGN& region) noexcept
+        {
+            if (g_shared->depth > 8)
+                return false;
+            for (std::int32_t i = g_shared->depth; i-- > 0;)
+            {
+                if (g_shared->clip_dc[i] != dc)
+                    continue;
+                if (!g_shared->clip_saved[i])
+                    return false;
+                region = g_shared->applied[i];
+                return true;
+            }
+            if (g_shared->dc == dc && g_shared->frame_clip_saved && (g_shared->frame_had_clip || g_shared->frame_clip != nullptr))
+            {
+                region = g_shared->frame_clip;
+                return true;
+            }
+            return false;
+        }
 
         // The edge of a pixel is a whole number, and edges are smoothed.
         void quality(Gdiplus::Graphics& g) noexcept
@@ -86,34 +160,41 @@ namespace chrome::draw
         class scoped_graphics
         {
         public:
-            explicit scoped_graphics(HDC dc) noexcept
+            explicit scoped_graphics(HDC dc) noexcept : m_dc(dc)
             {
-                if (g_shared.active && g_shared.dc == dc)
+                if (g_shared->active && g_shared->dc == dc)
                 {
-                    if (g_shared.graphics == nullptr)
+                    if (!g_shared->graphics)
                     {
-                        g_shared.graphics = new Gdiplus::Graphics(dc);
-                        quality(*g_shared.graphics);
+                        g_shared->graphics.emplace(dc);
+                        quality(*g_shared->graphics);
                     }
 
-                    m_graphics = g_shared.graphics;
+                    m_graphics = &*g_shared->graphics;
                     return;
                 }
 
-                m_own = new Gdiplus::Graphics(dc);
+                m_own.emplace(dc);
                 quality(*m_own);
-                m_graphics = m_own;
+                m_graphics = &*m_own;
             }
 
-            ~scoped_graphics() { delete m_own; }
+            ~scoped_graphics()
+            {
+                m_own.reset();
+                HRGN region = nullptr;
+                if (intended_clip(m_dc, region))
+                    SelectClipRgn(m_dc, region);
+            }
             scoped_graphics(const scoped_graphics&) = delete;
             scoped_graphics& operator=(const scoped_graphics&) = delete;
 
             [[nodiscard]] Gdiplus::Graphics& get() const noexcept { return *m_graphics; }
 
         private:
+            HDC m_dc{nullptr};
             Gdiplus::Graphics* m_graphics{nullptr};
-            Gdiplus::Graphics* m_own{nullptr};
+            std::optional<Gdiplus::Graphics> m_own;
         };
 
         // The outline of a rounded box, drawn through the middle of its one pixel edge.
@@ -152,61 +233,115 @@ namespace chrome::draw
 
     frame::frame(void* dc) noexcept
     {
-        m_saved = new shared_graphics(g_shared);
-        g_shared = shared_graphics{};
-        g_shared.dc = static_cast<HDC>(dc);
-        g_shared.active = gdiplus_ready();
-        g_shared.depth = 0;
+        static_assert(sizeof(shared_graphics) <= sizeof(m_storage));
+        static_assert(alignof(shared_graphics) <= alignof(std::max_align_t));
+        m_previous = g_shared;
+        g_shared = ::new (m_storage) shared_graphics{};
+        g_shared->dc = static_cast<HDC>(dc);
+        g_shared->active = gdiplus_ready();
+        g_shared->frame_clip_saved = g_shared->active && capture_clip(g_shared->dc, g_shared->frame_clip);
+        g_shared->depth = 0;
     }
 
     frame::~frame()
     {
-        delete g_shared.graphics;
-        g_shared = *static_cast<shared_graphics*>(m_saved);
-        delete static_cast<shared_graphics*>(m_saved);
+        // Release native clipping resources even if a panel returned before unclip.
+        while (g_shared->depth > 0)
+        {
+            const auto depth = g_shared->depth;
+            unclip(depth <= 8 ? g_shared->clip_dc[depth - 1] : g_shared->dc);
+        }
+        g_shared->graphics.reset();
+        // Destroying a Graphics backed by a compatible bitmap can restore its last HDC clip. Put back the caller's clip.
+        if (g_shared->frame_clip_saved)
+            restore_clip(g_shared->dc, g_shared->frame_clip);
+        g_shared->~shared_graphics();
+        g_shared = static_cast<shared_graphics*>(m_previous);
     }
 
     void clip(void* dc_handle, const dock_rect& area) noexcept
     {
         const HDC dc = static_cast<HDC>(dc_handle);
-        const std::int32_t slot = g_shared.depth < 8 ? g_shared.depth : 7;
+        const std::int32_t slot = g_shared->depth < 8 ? g_shared->depth : 7;
         bool pushed = false;
         Gdiplus::Graphics* graphics = nullptr;
 
-        // The shared graphics is made before the limit is set, so the limit can be put on it and taken off again.
-        if (g_shared.active && g_shared.dc == dc && g_shared.depth < 8)
+        // GDI+ can change the HDC's clip and SaveDC stack on a device-dependent bitmap. Preserve the application clip
+        // explicitly, independently of the Graphics container. A null region means the HDC had no application clip.
+        if (g_shared->depth < 8)
         {
+            HRGN parent = nullptr;
+            g_shared->clip_dc[slot] = dc;
+            g_shared->clip_saved[slot] = intended_clip(dc, parent) ? copy_clip(parent, g_shared->clips[slot]) : capture_clip(dc, g_shared->clips[slot]);
+            if (g_shared->clip_saved[slot])
+            {
+                g_shared->applied[slot] = CreateRectRgn(area.x, area.y, area.x + std::max(area.width, 0), area.y + std::max(area.height, 0));
+                if (g_shared->applied[slot] == nullptr || (g_shared->clips[slot] != nullptr &&
+                    CombineRgn(g_shared->applied[slot], g_shared->applied[slot], g_shared->clips[slot], RGN_AND) == ERROR))
+                {
+                    if (g_shared->clips[slot] != nullptr)
+                        DeleteObject(g_shared->clips[slot]);
+                    if (g_shared->applied[slot] != nullptr)
+                        DeleteObject(g_shared->applied[slot]);
+                    g_shared->clips[slot] = nullptr;
+                    g_shared->applied[slot] = nullptr;
+                    g_shared->clip_saved[slot] = false;
+                }
+            }
+            if (!g_shared->clip_saved[slot])
+                SaveDC(dc);
+        }
+        else
+            SaveDC(dc);
+
+        // The shared graphics is made before the limit is set, so the limit can be put on it and taken off again.
+        if (g_shared->active && g_shared->dc == dc && g_shared->depth < 8)
+        {
+            g_shared->frame_had_clip = true;
             scoped_graphics lease(dc);
             graphics = &lease.get();
-            g_shared.containers[slot] = graphics->BeginContainer();
+            g_shared->containers[slot] = graphics->BeginContainer();
             // A new container starts with the default quality, which does not smooth, so the setting is made again.
             quality(*graphics);
             graphics->SetClip(Gdiplus::Rect(area.x, area.y, area.width, area.height), Gdiplus::CombineModeIntersect);
             pushed = true;
         }
 
-        SaveDC(dc);
-        IntersectClipRect(dc, area.x, area.y, area.x + area.width, area.y + area.height);
+        if (g_shared->depth < 8 && g_shared->clip_saved[slot])
+            SelectClipRgn(dc, g_shared->applied[slot]);
+        else
+            IntersectClipRect(dc, area.x, area.y, area.x + area.width, area.y + area.height);
 
-        if (g_shared.depth < 8)
-            g_shared.pushed[g_shared.depth] = pushed;
+        if (g_shared->depth < 8)
+            g_shared->pushed[g_shared->depth] = pushed;
 
-        ++g_shared.depth;
+        ++g_shared->depth;
     }
 
     void unclip(void* dc_handle) noexcept
     {
         const HDC dc = static_cast<HDC>(dc_handle);
 
-        if (g_shared.depth <= 0)
+        if (g_shared->depth <= 0)
             return;
 
-        --g_shared.depth;
+        --g_shared->depth;
 
-        if (g_shared.depth < 8 && g_shared.pushed[g_shared.depth] && g_shared.graphics != nullptr)
-            g_shared.graphics->EndContainer(g_shared.containers[g_shared.depth]);
+        if (g_shared->depth < 8 && g_shared->pushed[g_shared->depth] && g_shared->graphics)
+            g_shared->graphics->EndContainer(g_shared->containers[g_shared->depth]);
 
-        RestoreDC(dc, -1);
+        if (g_shared->depth < 8 && g_shared->clip_saved[g_shared->depth])
+        {
+            restore_clip(dc, g_shared->clips[g_shared->depth]);
+            DeleteObject(g_shared->applied[g_shared->depth]);
+            g_shared->applied[g_shared->depth] = nullptr;
+            g_shared->clip_saved[g_shared->depth] = false;
+        }
+        else
+            RestoreDC(dc, -1);
+
+        if (g_shared->depth < 8)
+            g_shared->clip_dc[g_shared->depth] = nullptr;
     }
 
     std::int32_t px(std::int32_t pixels) noexcept

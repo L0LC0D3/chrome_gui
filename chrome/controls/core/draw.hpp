@@ -2,6 +2,7 @@
 
 #include <chrome/controls/core/control.hpp>
 
+#include <cstddef>
 #include <cstdint>
 
 // What controls draw with. Colours are 0xRRGGBB, rectangles are in the client pixels of the panel, and dc is a Win32 HDC.
@@ -18,8 +19,9 @@ namespace chrome::draw
         frame& operator=(const frame&) = delete;
 
     private:
-        // The frame that was in force, which comes back when this one ends.
-        void* m_saved{nullptr};
+        // The native graphics state lives inside the paint scope, including for nested paints.
+        alignas(std::max_align_t) std::byte m_storage[512];
+        void* m_previous{nullptr};
     };
 
     // Shapes drawn at several times the size and shrunk onto the dc when it ends, for small round artwork that plain

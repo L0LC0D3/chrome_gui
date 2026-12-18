@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 namespace chrome
 {
@@ -28,24 +29,31 @@ namespace chrome
 
     control_set::item_list::~item_list()
     {
-        std::free(m_data);
+        if (m_data != m_inline)
+            std::free(m_data);
     }
 
-    control_set::item_list::item_list(item_list&& other) noexcept : m_data(other.m_data), m_capacity(other.m_capacity)
+    control_set::item_list::item_list(item_list&& other) noexcept
     {
-        other.m_data = nullptr;
-        other.m_capacity = 0;
+        *this = std::move(other);
     }
 
     control_set::item_list& control_set::item_list::operator=(item_list&& other) noexcept
     {
         if (this != &other)
         {
-            std::free(m_data);
-            m_data = other.m_data;
+            if (m_data != m_inline)
+                std::free(m_data);
+            if (other.m_data == other.m_inline)
+            {
+                std::copy_n(other.m_inline, k_inline_count, m_inline);
+                m_data = m_inline;
+            }
+            else
+                m_data = other.m_data;
             m_capacity = other.m_capacity;
-            other.m_data = nullptr;
-            other.m_capacity = 0;
+            other.m_data = other.m_inline;
+            other.m_capacity = k_inline_count;
         }
 
         return *this;
@@ -56,11 +64,14 @@ namespace chrome
         if (needed <= m_capacity)
             return true;
 
-        const std::uint32_t capacity = std::max(needed, m_capacity == 0 ? 32u : m_capacity * 2);
-        auto** grown = static_cast<control**>(std::realloc(m_data, static_cast<std::size_t>(capacity) * sizeof(control*)));
+        const std::uint32_t capacity = std::max(needed, m_capacity * 2);
+        const auto bytes = static_cast<std::size_t>(capacity) * sizeof(control*);
+        auto** grown = static_cast<control**>(m_data == m_inline ? std::malloc(bytes) : std::realloc(m_data, bytes));
 
         if (grown == nullptr)
             return false;
+        if (m_data == m_inline)
+            std::copy_n(m_inline, k_inline_count, grown);
 
         m_data = grown;
         m_capacity = capacity;
@@ -74,6 +85,31 @@ namespace chrome
 
         m_items[m_count++] = &item;
         return true;
+    }
+
+    void control_set::clear() noexcept
+    {
+        if (m_down != nullptr)
+        {
+            control* pressed = m_down;
+            m_down = nullptr;
+            pressed->m_down = false;
+            pressed->on_release();
+        }
+        if (m_right != nullptr)
+        {
+            control* pressed = m_right;
+            m_right = nullptr;
+            pressed->on_right_release();
+        }
+        blur();
+        set_hot(nullptr);
+        drag_leave();
+        m_count = 0;
+        m_shortcut_count = 0;
+        m_context = nullptr;
+        m_has_view = false;
+        m_escape_blurs = false;
     }
 
     void control_set::paint(void* dc) const noexcept

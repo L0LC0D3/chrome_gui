@@ -214,6 +214,8 @@ namespace chrome
 
         // Adds a control. The set grows as needed, so it has no limit of its own; false only when memory ran out.
         [[nodiscard]] bool add(control& item) noexcept;
+        // Releases input state and removes the controls and shortcuts, keeping the pointer storage for reuse.
+        void clear() noexcept;
         [[nodiscard]] std::uint32_t count() const noexcept { return m_count; }
         [[nodiscard]] control* at(std::uint32_t index) const noexcept { return index < m_count ? m_items[index] : nullptr; }
 
@@ -297,8 +299,10 @@ namespace chrome
             [[nodiscard]] bool grow(std::uint32_t needed) noexcept;
 
         private:
-            control** m_data{nullptr};
-            std::uint32_t m_capacity{0};
+            static constexpr std::uint32_t k_inline_count = 4;
+            control* m_inline[k_inline_count]{};
+            control** m_data{m_inline};
+            std::uint32_t m_capacity{k_inline_count};
         };
 
         item_list m_items;
