@@ -7,6 +7,7 @@
 #include <chrome/controls/core/text_field.hpp>
 #include <chrome/controls/core/number_field.hpp>
 #include <chrome/controls/core/slider.hpp>
+#include <chrome/controls/core/carousel.hpp>
 #include <chrome/controls/core/dropdown.hpp>
 #include <chrome/controls/core/group.hpp>
 #include <chrome/controls/core/separator.hpp>
@@ -49,7 +50,7 @@ namespace chrome
         void on_focus(bool gained) noexcept override;
 
     private:
-        static constexpr std::uint32_t k_max_sections = 19;
+        static constexpr std::uint32_t k_max_sections = 20;
 
         static constexpr std::uint32_t k_max_buttons = 24;
         static constexpr std::uint32_t k_max_checks = 24;
@@ -123,6 +124,7 @@ namespace chrome
         std::uint32_t m_number_count{0};
         int_slider m_int_sliders[k_max_sliders]{};
         float_slider m_float_sliders[k_max_sliders]{};
+        carousel m_carousel, m_disabled_carousel;
         dropdown m_dropdowns[k_max_dropdowns]{};
         std::uint32_t m_dropdown_count{0};
         separator m_separators[k_max_separators]{};

@@ -237,6 +237,22 @@ namespace chrome
             note.set_context_menu(&edit);
         }
 
+        m_heading[19] = "Carousel";
+        m_carousel.set_name("Quality").set_tooltip("Click either half or use Left and Right to cycle quality.");
+        for (const char* tier : {"Low", "Medium", "High", "Ultra"})
+            (void)m_carousel.add_item(tier);
+        m_carousel.select(2).set_on_change([](void* user, carousel& source) noexcept
+        {
+            auto& self = *static_cast<controls_panel*>(user);
+            std::snprintf(self.m_status, sizeof(self.m_status), "%s: %s  (%u)", source.name(), source.selected_text(), ++self.m_clicks);
+            self.m_has_status = true;
+        }, this);
+        enrol(m_carousel, 19);
+        (void)m_disabled_carousel.add_item("Disabled");
+        (void)m_disabled_carousel.add_item("Enabled");
+        m_disabled_carousel.set_enabled(false);
+        enrol(m_disabled_carousel, 19);
+
         build_layout();
         apply_groups();
     }
