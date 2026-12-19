@@ -123,9 +123,10 @@ namespace chrome
     {
         const float target = position();
 
-        if (m_style != checkbox_style::switch_pill)
+        if (m_style != checkbox_style::switch_pill || m_pos == target)
         {
             m_pos = target;
+            m_stamp = 0;
             return false;
         }
 

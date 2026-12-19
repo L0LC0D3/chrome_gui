@@ -120,6 +120,11 @@ namespace chrome
     bool group::animate(std::uint64_t now_ms) noexcept
     {
         const float target = m_expanded ? 1.0f : 0.0f;
+        if (m_pos == target)
+        {
+            m_stamp = 0;
+            return false;
+        }
         const float dt = m_stamp != 0 && now_ms > m_stamp ? static_cast<float>(now_ms - m_stamp) : 10.0f;
         m_stamp = now_ms;
         m_pos += (target - m_pos) * (1.0f - std::exp(-dt / 45.0f));

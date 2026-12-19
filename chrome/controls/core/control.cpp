@@ -114,6 +114,9 @@ namespace chrome
 
     void control_set::paint(void* dc) const noexcept
     {
+        // Adjacent controls in the same viewport can share its native clipping scope.
+        bool clipped = false;
+        dock_rect clip{};
         for (std::uint32_t i = 0; i < m_count; ++i)
         {
             control& item = *m_items[i];
@@ -121,8 +124,17 @@ namespace chrome
             if (skipped(item))
                 continue;
 
-            if (item.m_clipped)
-                draw::clip(dc, item.m_clip);
+            if (clipped && (!item.m_clipped || clip != item.m_clip))
+            {
+                draw::unclip(dc);
+                clipped = false;
+            }
+            if (item.m_clipped && !clipped)
+            {
+                clip = item.m_clip;
+                draw::clip(dc, clip);
+                clipped = true;
+            }
 
             item.paint(dc);
 
@@ -136,10 +148,9 @@ namespace chrome
                 ring.height += 4;
                 draw::outline(dc, ring, 4, theme().accent, 2.0f);
             }
-
-            if (item.m_clipped)
-                draw::unclip(dc);
         }
+        if (clipped)
+            draw::unclip(dc);
 
         // What is open goes over everything.
         for (std::uint32_t i = 0; i < m_count; ++i)
