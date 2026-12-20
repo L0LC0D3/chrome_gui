@@ -5,6 +5,9 @@
 #include <chrome/theme.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <new>
+#include <utility>
 
 namespace chrome
 {
@@ -38,9 +41,38 @@ namespace chrome
         }
     }
 
+    bool tree_view::reserve_nodes(std::uint32_t count) noexcept
+    {
+        if (count <= m_capacity)
+            return true;
+        if (count >= static_cast<std::uint32_t>(std::numeric_limits<node_id>::max()))
+            return false;
+
+        std::unique_ptr<node[]> nodes{new (std::nothrow) node[count + 1]};
+        std::unique_ptr<node_id[]> rows{new (std::nothrow) node_id[count]};
+        if (!nodes || !rows)
+            return false;
+
+        std::copy_n(m_nodes, m_count + 1, nodes.get());
+        std::copy_n(m_rows, m_visible, rows.get());
+        m_extra_nodes = std::move(nodes);
+        m_extra_rows = std::move(rows);
+        m_nodes = m_extra_nodes.get();
+        m_rows = m_extra_rows.get();
+        m_capacity = count;
+        return true;
+    }
+
+    void tree_view::end_update() noexcept
+    {
+        m_updating = false;
+        rebuild();
+        invalidate();
+    }
+
     tree_view::node_id tree_view::add(node_id parent, const char* text, bool expanded) noexcept
     {
-        if (m_count >= k_max_nodes || (parent != k_root && !valid(parent)))
+        if (m_count >= m_capacity || (parent != k_root && !valid(parent)))
             return k_none;
 
         const node_id id = static_cast<node_id>(++m_count);
@@ -57,8 +89,11 @@ namespace chrome
             owner.first_child = id;
 
         owner.last_child = id;
-        rebuild();
-        invalidate();
+        if (!m_updating)
+        {
+            rebuild();
+            invalidate();
+        }
         return id;
     }
 
@@ -74,6 +109,9 @@ namespace chrome
         m_anchor = k_none;
         m_hover = k_none;
         m_first = 0;
+        m_drag = drag_kind::none;
+        m_lift_row = k_none;
+        m_changed = false;
         invalidate();
         return *this;
     }
@@ -217,8 +255,11 @@ namespace chrome
         if (valid(node_index) && m_nodes[node_index].expanded != expanded)
         {
             m_nodes[node_index].expanded = expanded;
-            rebuild();
-            invalidate();
+            if (!m_updating)
+            {
+                rebuild();
+                invalidate();
+            }
         }
 
         return *this;
@@ -369,9 +410,64 @@ namespace chrome
         return std::max(inner().height / std::max(draw::px(k_row_height), 1), 1);
     }
 
+    tree_view& tree_view::set_sticky_items(std::uint32_t count) noexcept
+    {
+        m_sticky_limit = std::min(count, k_max_sticky_items);
+        set_first(m_first);
+        invalidate();
+        return *this;
+    }
+
+    tree_view::sticky_rows tree_view::sticky_at(std::int32_t first) const noexcept
+    {
+        sticky_rows result;
+        const std::int32_t limit = std::min(static_cast<std::int32_t>(m_sticky_limit), visible_rows() / 2);
+        if (limit == 0 || first <= 0 || first >= static_cast<std::int32_t>(m_visible))
+            return result;
+
+        // Keep the closest ancestors if the branch is deeper than the available sticky space.
+        for (node_id up = m_nodes[m_rows[first]].parent; up > k_root && result.count < limit; up = m_nodes[up].parent)
+        {
+            if (m_nodes[up].row < first)
+                result.rows[result.count++] = m_nodes[up].row;
+        }
+        std::reverse(result.rows, result.rows + result.count);
+        return result;
+    }
+
+    std::int32_t tree_view::row_for_slot(std::int32_t slot, const sticky_rows& sticky) const noexcept
+    {
+        if (slot < 0)
+            return k_none;
+        const std::int32_t row = slot < sticky.count ? sticky.rows[slot] : m_first + slot - sticky.count;
+        return row < static_cast<std::int32_t>(m_visible) ? row : k_none;
+    }
+
+    std::int32_t tree_view::slot_for_row(std::int32_t row, const sticky_rows& sticky) const noexcept
+    {
+        if (row >= m_first)
+            return row - m_first + sticky.count;
+        for (std::int32_t i = 0; i < sticky.count; ++i)
+        {
+            if (sticky.rows[i] == row)
+                return i;
+        }
+        return k_none;
+    }
+
+    std::int32_t tree_view::first_for_last(std::int32_t last) const noexcept
+    {
+        const std::int32_t rows = visible_rows();
+        std::int32_t first = std::max(last - rows + 1, 0);
+        // Sticky rows take part of the page, so the final item may require a little more scrolling.
+        while (first < last && first + rows - sticky_at(first).count <= last)
+            ++first;
+        return first;
+    }
+
     std::int32_t tree_view::max_first() const noexcept
     {
-        return std::max(static_cast<std::int32_t>(m_visible) - visible_rows(), 0);
+        return first_for_last(static_cast<std::int32_t>(m_visible) - 1);
     }
 
     bool tree_view::bar_needed() const noexcept
@@ -405,8 +501,7 @@ namespace chrome
         if (y < box.y || y >= box.y + box.height)
             return k_none;
 
-        const std::int32_t row = m_first + (y - box.y) / std::max(draw::px(k_row_height), 1);
-        return row < static_cast<std::int32_t>(m_visible) ? row : k_none;
+        return row_for_slot((y - box.y) / std::max(draw::px(k_row_height), 1), sticky_at(m_first));
     }
 
     std::int32_t tree_view::row_near(std::int32_t y) const noexcept
@@ -414,8 +509,10 @@ namespace chrome
         if (m_visible == 0)
             return k_none;
 
-        const std::int32_t row = m_first + (y - inner().y) / std::max(draw::px(k_row_height), 1) - (y < inner().y ? 1 : 0);
-        return std::clamp(row, 0, static_cast<std::int32_t>(m_visible) - 1);
+        const dock_rect box = inner();
+        const std::int32_t at = std::clamp(y - box.y, 0, std::max(box.height - 1, 0));
+        const std::int32_t row = row_for_slot(at / std::max(draw::px(k_row_height), 1), sticky_at(m_first));
+        return row == k_none ? static_cast<std::int32_t>(m_visible) - 1 : row;
     }
 
     dock_rect tree_view::chevron_of(std::int32_t row) const noexcept
@@ -423,7 +520,7 @@ namespace chrome
         const dock_rect box = inner();
         const std::int32_t indent = draw::px(k_indent);
         const std::int32_t height = draw::px(k_row_height);
-        return {box.x + m_nodes[m_rows[row]].depth * indent + draw::px(2), box.y + (row - m_first) * height, indent, height};
+        return {box.x + m_nodes[m_rows[row]].depth * indent + draw::px(2), box.y + slot_for_row(row, sticky_at(m_first)) * height, indent, height};
     }
 
     void tree_view::set_first(std::int32_t first) noexcept
@@ -443,12 +540,13 @@ namespace chrome
             return;
 
         const std::int32_t row = m_nodes[node_index].row;
-        const std::int32_t rows = visible_rows();
-
+        const std::int32_t slot = slot_for_row(row, sticky_at(m_first));
+        if (slot >= 0 && slot < visible_rows())
+            return;
         if (row < m_first)
             set_first(row);
-        else if (row >= m_first + rows)
-            set_first(row - rows + 1);
+        else
+            set_first(first_for_last(row));
     }
 
     void tree_view::notify_change() noexcept
@@ -472,8 +570,9 @@ namespace chrome
 
         m_changed = false;
         node& item = m_nodes[node_index];
+        const bool collapsing_sticky = item.expanded && item.row < m_first;
 
-        if (item.expanded)
+        if (item.expanded && !m_preserve_selection)
         {
             // The rows right under it, which are deeper, are about to be hidden.
             bool hid_selected = false;
@@ -499,9 +598,12 @@ namespace chrome
         }
         else
         {
-            item.expanded = true;
+            item.expanded = !item.expanded;
             rebuild();
         }
+
+        if (collapsing_sticky)
+            set_first(item.row);
 
         invalidate();
 
@@ -715,7 +817,7 @@ namespace chrome
 
         const dock_rect box = inner();
         const std::int32_t row_height = draw::px(k_row_height);
-        const std::int32_t index = m_nodes[node].row - m_first;
+        const std::int32_t index = slot_for_row(m_nodes[node].row, sticky_at(m_first));
         const std::int32_t bar = bar_needed() ? draw::px(k_bar_column) : 0;
 
         if (index < 0 || index * row_height >= box.height)
@@ -1034,6 +1136,7 @@ namespace chrome
         const std::int32_t rows = visible_rows();
         const std::int32_t bar = bar_needed() ? draw::px(k_bar_column) : 0;
         const std::int32_t extra = columns_width();
+        const sticky_rows sticky = sticky_at(m_first);
 
         if (has_header())
             paint_header(dc, frame);
@@ -1043,17 +1146,20 @@ namespace chrome
 
         for (std::int32_t i = 0; i < rows + 1; ++i)
         {
-            const std::int32_t index = m_first + i;
-
-            if (index >= static_cast<std::int32_t>(m_visible))
+            const std::int32_t index = row_for_slot(i, sticky);
+            if (index == k_none)
                 break;
 
             const node_id id = m_rows[index];
             const node& item = m_nodes[id];
             const dock_rect row{box.x, box.y + i * row_height, box.width - bar, row_height};
             const bool hovered = hot() && index == m_hover && enabled();
+            const bool pinned = i < sticky.count;
             std::uint32_t row_ink = ink;
             std::uint32_t arrow = colours.text_dim;
+
+            if (pinned)
+                draw::fill(dc, row, blend_colour(face, colours.title, 0.8f));
 
             if (item.selected && enabled())
             {
@@ -1083,6 +1189,25 @@ namespace chrome
             }
 
             const std::int32_t left = box.x + item.depth * indent + draw::px(2);
+
+            if (m_guides)
+            {
+                const std::uint32_t guide = blend_colour(row_ink, item.selected ? colours.accent : face, 0.78f);
+                node_id child = id;
+                for (std::int32_t level = item.depth - 1; level >= 0; --level)
+                {
+                    const std::int32_t x = box.x + level * indent + draw::px(2) + indent / 2;
+                    const bool direct = child == id;
+                    if (x < row.x + row.width - extra && (direct || m_nodes[child].next != k_none))
+                    {
+                        const std::int32_t height = m_nodes[child].next != k_none ? row.height : row.height / 2;
+                        draw::fill(dc, {x, row.y, 1, height}, guide);
+                        if (direct)
+                            draw::fill(dc, {x, row.y + row.height / 2, indent / 2, 1}, guide);
+                    }
+                    child = m_nodes[child].parent;
+                }
+            }
 
             if (item.first_child != k_none)
             {
@@ -1167,6 +1292,8 @@ namespace chrome
 
             if (id == m_drop_node && enabled())
                 draw::outline(dc, {row.x + 1, row.y + 1, row.width - 2, row.height - 2}, 2, colours.accent, 2.0f);
+            if (pinned && i + 1 == sticky.count)
+                draw::fill(dc, {row.x, row.y + row.height - 1, row.width, 1}, colours.splitter);
         }
 
         // A drop on the empty part is for the root, so the whole tree is outlined.

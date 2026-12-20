@@ -6,6 +6,7 @@
 #include <chrome/controls/data/table_view.hpp>
 
 #include <cstdint>
+#include <memory>
 
 namespace chrome
 {
@@ -29,11 +30,21 @@ namespace chrome
     class tree_view final : public control
     {
     public:
+        tree_view() noexcept = default;
+        tree_view(const tree_view&) = delete;
+        tree_view& operator=(const tree_view&) = delete;
+        tree_view(tree_view&&) = delete;
+        tree_view& operator=(tree_view&&) = delete;
+
         // A row of the tree, from add. The parent of the top rows is k_root.
         using node_id = std::int32_t;
         static constexpr node_id k_root = 0;
         static constexpr node_id k_none = -1;
         static constexpr std::uint32_t k_max_nodes = 1024;
+        // Larger trees can reserve storage before adding rows. Other trees keep their inline storage.
+        [[nodiscard]] bool reserve_nodes(std::uint32_t count) noexcept;
+        void begin_update() noexcept { m_updating = true; }
+        void end_update() noexcept;
 
         // The picture in front of a row's text: none for no picture. The colour is 0xRRGGBB, and a row that is selected draws it
         // in the colour of its text instead. A picture other than 0 is one the owner paints (set_picture_painter), in its own
@@ -98,6 +109,11 @@ namespace chrome
         [[nodiscard]] std::uint32_t column_count() const noexcept { return m_columns; }
 
         tree_view& set_select_mode(list_select_mode mode) noexcept;
+        tree_view& set_preserve_selection_on_collapse(bool preserve) noexcept { m_preserve_selection = preserve; return *this; }
+        tree_view& set_hierarchy_guides(bool show) noexcept { m_guides = show; return *this; }
+        // Pins scrolled-off ancestors above the normal rows. Zero disables it.
+        tree_view& set_sticky_items(std::uint32_t count) noexcept;
+        [[nodiscard]] std::uint32_t sticky_items() const noexcept { return m_sticky_limit; }
         // The width of the tree at 96 dpi. 0 fills the row.
         tree_view& set_width(std::int32_t width) noexcept { m_width = width; return *this; }
         // How many rows show at once, 1 to 64.
@@ -211,6 +227,13 @@ namespace chrome
             std::int32_t travel{0};
         };
 
+        static constexpr std::uint32_t k_max_sticky_items = 8;
+        struct sticky_rows
+        {
+            std::int32_t rows[k_max_sticky_items]{};
+            std::int32_t count{0};
+        };
+
         struct column
         {
             const char* title{nullptr};
@@ -233,6 +256,10 @@ namespace chrome
         [[nodiscard]] std::int32_t column_at(std::int32_t x) const noexcept;
         void paint_header(void* dc, const dock_rect& frame) const noexcept;
         [[nodiscard]] std::int32_t visible_rows() const noexcept;
+        [[nodiscard]] sticky_rows sticky_at(std::int32_t first) const noexcept;
+        [[nodiscard]] std::int32_t row_for_slot(std::int32_t slot, const sticky_rows& sticky) const noexcept;
+        [[nodiscard]] std::int32_t slot_for_row(std::int32_t row, const sticky_rows& sticky) const noexcept;
+        [[nodiscard]] std::int32_t first_for_last(std::int32_t last) const noexcept;
         [[nodiscard]] std::int32_t max_first() const noexcept;
         [[nodiscard]] bool bar_needed() const noexcept;
         [[nodiscard]] std::int32_t bar_left() const noexcept;
@@ -254,9 +281,18 @@ namespace chrome
         void notify_change() noexcept;
         void activate(node_id node) noexcept;
 
-        node m_nodes[k_max_nodes + 1]{};
+        node m_inline_nodes[k_max_nodes + 1]{};
         // The visible rows, in order, by node.
-        node_id m_rows[k_max_nodes]{};
+        node_id m_inline_rows[k_max_nodes]{};
+        std::unique_ptr<node[]> m_extra_nodes;
+        std::unique_ptr<node_id[]> m_extra_rows;
+        node* m_nodes{m_inline_nodes};
+        node_id* m_rows{m_inline_rows};
+        std::uint32_t m_capacity{k_max_nodes};
+        bool m_updating{false};
+        bool m_preserve_selection{false};
+        bool m_guides{false};
+        std::uint32_t m_sticky_limit{0};
         std::uint32_t m_count{0};
         std::uint32_t m_visible{0};
         icon_fn m_icon{nullptr};
