@@ -26,11 +26,6 @@ namespace chrome
         constexpr std::uint32_t k_key_right = 0x27;
         constexpr std::uint32_t k_key_down = 0x28;
         constexpr std::uint32_t k_key_delete = 0x2E;
-
-        [[nodiscard]] bool inside(const dock_rect& rect, std::int32_t x, std::int32_t y) noexcept
-        {
-            return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
-        }
     }
 
     gradient_editor& gradient_editor::set_gradient(gradient* data) noexcept

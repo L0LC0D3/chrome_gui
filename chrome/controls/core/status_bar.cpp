@@ -58,8 +58,9 @@ namespace chrome
         if (std::strncmp(target.text, wanted, k_text - 1) == 0)
             return false;
 
-        std::strncpy(target.text, wanted, k_text - 1);
-        target.text[k_text - 1] = '\0';
+        const std::size_t length = std::min(std::strlen(wanted), static_cast<std::size_t>(k_text - 1));
+        std::memmove(target.text, wanted, length);
+        std::memset(target.text + length, 0, sizeof(target.text) - length);
         invalidate();
         return true;
     }

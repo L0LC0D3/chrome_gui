@@ -177,7 +177,7 @@ namespace chrome
         char first[96]{};
 
         if (text_a != nullptr)
-            std::strncpy(first, text_a, sizeof(first) - 1);
+            std::memcpy(first, text_a, std::min(std::strlen(text_a), sizeof(first) - 1));
 
         return compare_text(text_a != nullptr ? first : nullptr, cell(b, column));
     }

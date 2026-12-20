@@ -263,6 +263,5 @@ namespace chrome
         std::int32_t m_lift_position{k_none};
         std::int32_t m_lift_x{0};
         std::int32_t m_lift_y{0};
-        bool m_changed{false};
     };
 }

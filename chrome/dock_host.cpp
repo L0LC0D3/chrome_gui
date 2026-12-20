@@ -1,3 +1,8 @@
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+// The layout parser uses sscanf for numeric fields only.
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <chrome/dock_host.hpp>
 
 #include <chrome/theme.hpp>
@@ -42,8 +47,6 @@ namespace chrome
         constexpr UINT_PTR k_tooltip_timer = 2;
         // Pixels of this colour are see-through in the hint window.
         constexpr COLORREF k_hint_key = RGB(255, 0, 255);
-        // The multiplication sign, spelled as a code unit so the source encoding cannot change it.
-        constexpr wchar_t k_close_glyph[] = {0x00D7, 0};
         constexpr UINT k_menu_tab_base = 5000;
         // The ids of the rows of a menu with an action. They count up from here in the order the rows were added.
         constexpr UINT k_command_base = 6000;

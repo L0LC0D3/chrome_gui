@@ -1,3 +1,8 @@
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+// The layout parser uses sscanf for numeric fields only.
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <chrome/dock.hpp>
 
 #include <algorithm>
@@ -72,6 +77,10 @@ namespace chrome
         case drop_zone::tabs:
             break;
         case drop_zone::none:
+        case drop_zone::root_left:
+        case drop_zone::root_right:
+        case drop_zone::root_top:
+        case drop_zone::root_bottom:
             return {};
         }
 

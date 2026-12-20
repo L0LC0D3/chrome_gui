@@ -143,7 +143,7 @@ namespace chrome
                 return false;
         }
 
-        std::strcpy(text[count], word);
+        std::memcpy(text[count], word, std::strlen(word) + 1);
         kind[count] = word_kind;
         ++count;
         return true;

@@ -1135,7 +1135,6 @@ namespace chrome
                     const std::int32_t cell_left = column_left(c);
                     const std::int32_t cell_width = draw::px(m_cols[c].width);
                     std::int32_t at = cell_left + padding / 2;
-                    const std::int32_t room = std::max(cell_width - padding, 0);
                     const std::int32_t size = std::max(row.height - draw::px(8), draw::px(8));
                     const std::uint32_t icon_colour = lit && item.selected ? row_ink : faded(content.icon.colour);
 
