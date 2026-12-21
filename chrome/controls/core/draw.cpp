@@ -445,6 +445,11 @@ namespace chrome::draw
 
     bool set_backend(render_backend requested) noexcept
     {
+        if (requested == g_backend)
+            return true;
+        if (g_shared != &g_base)
+            return false;
+
         switch (requested)
         {
         case render_backend::gdi:
@@ -461,6 +466,11 @@ namespace chrome::draw
     }
 
     render_backend backend() noexcept { return g_backend; }
+
+    bool gpu_painting(void* dc) noexcept
+    {
+        return g_backend == render_backend::direct2d && direct2d::gpu_active(static_cast<HDC>(dc));
+    }
 
     frame::frame(void* dc) noexcept
     {

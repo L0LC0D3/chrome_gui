@@ -136,10 +136,16 @@ namespace chrome::draw::direct2d
                 m_canvas.emplace(*m_context, *m_factory, *m_brush, *m_stroke);
                 m_frame_ok = true;
                 m_dc = dc;
+                m_width = width;
+                m_height = height;
                 m_context->SetTarget(m_output);
                 m_context->SetTransform(D2D1::Matrix3x2F::Identity());
                 m_context->BeginDraw();
-                m_context->Clear(D2D1::ColorF(background));
+                // A shared output can be larger than the current panel. Clear only the part that will be presented.
+                if (width == m_output_width && height == m_output_height)
+                    m_context->Clear(D2D1::ColorF(background));
+                else
+                    fill({0, 0, width, height}, background);
                 return true;
             }
 
@@ -391,18 +397,26 @@ namespace chrome::draw::direct2d
                 release(m_factory);
                 release(m_d3d);
                 m_width = m_height = 0;
+                m_output_width = m_output_height = 0;
                 ++m_generation;
             }
 
             [[nodiscard]] bool output(std::int32_t width, std::int32_t height) noexcept
             {
-                if (m_output != nullptr && width == m_width && height == m_height)
+                if (m_output != nullptr && width <= m_output_width && height <= m_output_height)
                     return true;
-                release(m_output);
-                release(m_output_surface);
+                // Docked panels have different sizes and repaint in succession. Keep the largest useful surface.
+                std::int32_t next_width = std::max(width, m_output_width);
+                std::int32_t next_height = std::max(height, m_output_height);
+                constexpr std::int64_t k_max_retained_pixels = 16 * 1024 * 1024;
+                if (static_cast<std::int64_t>(next_width) * next_height > k_max_retained_pixels)
+                {
+                    next_width = width;
+                    next_height = height;
+                }
                 D3D11_TEXTURE2D_DESC desc{};
-                desc.Width = width;
-                desc.Height = height;
+                desc.Width = static_cast<UINT>(next_width);
+                desc.Height = static_cast<UINT>(next_height);
                 desc.MipLevels = 1;
                 desc.ArraySize = 1;
                 desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -411,22 +425,29 @@ namespace chrome::draw::direct2d
                 desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
                 desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
                 ID3D11Texture2D* texture = nullptr;
+                IDXGISurface1* surface = nullptr;
                 if (FAILED(m_d3d->CreateTexture2D(&desc, nullptr, &texture)) ||
-                    FAILED(texture->QueryInterface(__uuidof(IDXGISurface1), reinterpret_cast<void**>(&m_output_surface))))
+                    FAILED(texture->QueryInterface(__uuidof(IDXGISurface1), reinterpret_cast<void**>(&surface))))
                 {
                     release(texture);
+                    release(surface);
                     return false;
                 }
                 release(texture);
                 const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE,
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
-                if (FAILED(m_context->CreateBitmapFromDxgiSurface(m_output_surface, properties, &m_output)))
+                ID2D1Bitmap1* bitmap = nullptr;
+                if (FAILED(m_context->CreateBitmapFromDxgiSurface(surface, properties, &bitmap)))
                 {
-                    release(m_output_surface);
+                    release(surface);
                     return false;
                 }
-                m_width = width;
-                m_height = height;
+                release(m_output);
+                release(m_output_surface);
+                m_output = bitmap;
+                m_output_surface = surface;
+                m_output_width = next_width;
+                m_output_height = next_height;
                 return true;
             }
 
@@ -532,6 +553,7 @@ namespace chrome::draw::direct2d
             HDC m_dc{nullptr};
             bool m_frame_ok{true};
             std::int32_t m_width{0}, m_height{0};
+            std::int32_t m_output_width{0}, m_output_height{0};
             std::uint64_t m_generation{1};
             std::array<dock_rect, k_clip_limit> m_clips{};
             std::size_t m_clip_depth{0};

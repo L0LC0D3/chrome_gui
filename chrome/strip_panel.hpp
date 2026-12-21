@@ -44,6 +44,7 @@ namespace chrome
     {
     public:
         main_toolbar() noexcept;
+        [[nodiscard]] bool supports_gpu_paint() const noexcept override { return true; }
         [[nodiscard]] toolbar& bar() noexcept { return m_bar; }
         // The control set takes the buttons once the bar has them. Call after filling the bar.
         void build() noexcept;
@@ -61,6 +62,7 @@ namespace chrome
     {
     public:
         main_status() noexcept;
+        [[nodiscard]] bool supports_gpu_paint() const noexcept override { return true; }
         [[nodiscard]] status_bar& bar() noexcept { return m_bar; }
 
     protected:

@@ -17,7 +17,7 @@ Window classes are registered as `chrome_*`. `dock_host::set_window_title_suffix
 
 ## Rendering backend
 
-GDI/GDI+ is the default. Select Direct2D on the UI thread before creating windows:
+GDI/GDI+ is the default. Select Direct2D on the UI thread between paint frames:
 
 ```cpp
 #include <chrome/controls/core/draw.hpp>

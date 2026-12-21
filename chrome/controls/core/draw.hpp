@@ -13,10 +13,12 @@ namespace chrome
 // Colours are 0xRRGGBB, rectangles are in the client pixels of the panel, and dc is a Win32 HDC.
 namespace chrome::draw
 {
-    // Select the renderer on the UI thread before creating windows. GDI is the default.
+    // Select the renderer on the UI thread between paint frames. GDI is the default.
     // Returns false if the requested renderer cannot be initialized; the current renderer is kept.
     [[nodiscard]] bool set_backend(render_backend backend) noexcept;
     [[nodiscard]] render_backend backend() noexcept;
+    // True when this destination is currently being painted on the GPU. Native HDC drawing must be avoided then.
+    [[nodiscard]] bool gpu_painting(void* dc) noexcept;
 
     // While one of these is alive, the shapes drawn to its dc share a single GDI+ graphics object, which is much cheaper
     // than making one per shape. Make one around a panel's whole paint.
