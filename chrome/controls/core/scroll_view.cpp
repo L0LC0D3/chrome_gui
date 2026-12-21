@@ -1,6 +1,7 @@
 #include <chrome/controls/core/scroll_view.hpp>
 
 #include <chrome/controls/core/draw.hpp>
+#include <chrome/controls/core/draw_direct2d.hpp>
 #include <chrome/theme.hpp>
 
 #define WIN32_LEAN_AND_MEAN
@@ -33,6 +34,7 @@ namespace chrome
 
     void scroll_view::release_cache() noexcept
     {
+        draw::direct2d::gpu_release_surface(m_gpu_cache);
         const HDC dc = static_cast<HDC>(m_cache_dc);
 
         if (dc != nullptr)
@@ -55,6 +57,42 @@ namespace chrome
         const theme_colours& colours = theme();
         const std::uint32_t key = colours.panel ^ (colours.text * 31u) ^ (colours.text_dim * 131u) ^ (colours.accent * 17u) ^
             (colours.title * 7u) ^ static_cast<std::uint32_t>(draw::px(100));
+
+        if (draw::backend() == render_backend::direct2d && draw::direct2d::gpu_active(dc))
+        {
+            if (m_cache_dc != nullptr || !draw::direct2d::gpu_surface_ready(m_gpu_cache) ||
+                width != m_cache_width || height != m_cache_height || key != m_cache_key)
+            {
+                release_cache();
+                m_cache_width = width;
+                m_cache_height = height;
+                m_cache_key = key;
+                m_valid = {};
+                m_dirty = true;
+            }
+            const std::int32_t top = std::clamp(offset(), 0, std::max(height - m_view.height, 0));
+            const view_range shown{top, std::min(top + m_view.height, height)};
+            if (m_dirty || !m_valid.covers(shown))
+            {
+                const view_range band = scroll_paint_range(top, m_view.height, height);
+                if (!draw::direct2d::gpu_begin_surface(dc, m_gpu_cache, width, band.bottom - band.top, band.top))
+                {
+                    draw::direct2d::gpu_fail_frame();
+                    return;
+                }
+                const dock_rect area{0, band.top, width, band.bottom - band.top};
+                draw::fill(dc, area, colours.panel);
+                draw::clip(dc, area);
+                paint(user, dc, band);
+                draw::unclip(dc);
+                draw::direct2d::gpu_end_surface();
+                m_valid = band;
+                m_dirty = false;
+            }
+            draw::direct2d::gpu_draw_surface(dc, m_gpu_cache, m_view,
+                {0, top - m_valid.top, std::min(width, m_view.width), m_view.height});
+            return;
+        }
 
         if (m_cache_dc == nullptr || width != m_cache_width || height != m_cache_height || key != m_cache_key)
         {

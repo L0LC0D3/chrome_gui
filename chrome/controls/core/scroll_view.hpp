@@ -8,6 +8,7 @@
 
 namespace chrome
 {
+    namespace draw::direct2d { struct gpu_surface; }
     // The scrolling of a panel whose content is taller than the panel. The panel lays its content out from the top as if
     // it were all on screen and never moves it. The view draws it into a surface of its own and copies the part that
     // shows, so a scroll step costs a copy. The mouse is moved down by offset() before the controls see it. The view
@@ -78,6 +79,7 @@ namespace chrome
         float m_offset{0.0f};
         float m_target{0.0f};
         std::uint64_t m_stamp{0};
+        draw::direct2d::gpu_surface* m_gpu_cache{nullptr};
         void* m_cache_dc{nullptr};
         void* m_cache_bitmap{nullptr};
         void* m_cache_old{nullptr};

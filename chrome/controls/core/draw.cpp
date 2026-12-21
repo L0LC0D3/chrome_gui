@@ -22,6 +22,7 @@ namespace Gdiplus
 }
 
 #include <gdiplus.h>
+#include <chrome/controls/core/draw_direct2d.hpp>
 
 #pragma comment(lib, "msimg32.lib")
 
@@ -29,6 +30,8 @@ namespace chrome::draw
 {
     namespace
     {
+        thread_local render_backend g_backend = render_backend::gdi;
+
         [[nodiscard]] COLORREF rgb(std::uint32_t colour) noexcept
         {
             return RGB((colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF);
@@ -220,6 +223,37 @@ namespace chrome::draw
             path.CloseFigure();
         }
 
+        class gdi_canvas final : public shape_canvas
+        {
+        public:
+            explicit gdi_canvas(Gdiplus::Graphics& graphics) noexcept : m_graphics(graphics) {}
+            void rounded(const dock_rect& area, float radius, std::uint32_t face, std::uint32_t edge) noexcept override;
+            void outline(const dock_rect& area, float radius, std::uint32_t colour, float width) noexcept override;
+            void shadow(const dock_rect& area, std::int32_t radius, std::int32_t spread, std::int32_t drop, float strength) noexcept override;
+            void gradient(const dock_rect& area, std::int32_t radius, std::uint32_t top, std::uint32_t bottom, std::uint32_t edge, bool light) noexcept override;
+            void ellipse(const dock_rect& area, std::uint32_t face, std::uint32_t edge) noexcept override;
+            void disc(float x, float y, float radius, std::uint32_t face, std::uint32_t edge, float width) noexcept override;
+            void polygon(const point* points, std::uint32_t count, std::uint32_t colour) noexcept override;
+            void polyline(const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept override;
+
+        private:
+            Gdiplus::Graphics& m_graphics;
+        };
+
+        // The canvas follows the active hardware frame. HDC-only paint scopes use GDI+.
+        template<typename Paint>
+        void paint_shape(void* dc, const Paint& paint) noexcept
+        {
+            if (auto* canvas = g_backend == render_backend::direct2d ? direct2d::gpu_canvas(static_cast<HDC>(dc)) : nullptr; canvas != nullptr)
+            {
+                paint(*canvas);
+                return;
+            }
+            scoped_graphics lease(static_cast<HDC>(dc));
+            gdi_canvas canvas(lease.get());
+            paint(canvas);
+        }
+
         // Keep premultiplied images of recurring shapes. Each cache is bounded by both entry count and image area.
         template<typename Key, std::uint32_t Capacity, std::int32_t MaxPixels>
         class sprite_cache
@@ -227,9 +261,12 @@ namespace chrome::draw
         public:
             ~sprite_cache()
             {
-                for (const auto& entry : m_entries)
+                for (auto& entry : m_entries)
+                {
                     if (entry.image != nullptr)
                         DeleteObject(entry.image);
+                    direct2d::gpu_release_surface(entry.surface);
+                }
                 if (m_source != nullptr)
                     DeleteDC(m_source);
             }
@@ -244,6 +281,8 @@ namespace chrome::draw
                 const std::int32_t height = area.height + 2 * margin;
                 if (width > MaxPixels / height)
                     return false;
+                if (g_backend == render_backend::direct2d && direct2d::gpu_active(dc))
+                    return paint_gpu(dc, area, margin, width, height, key, render);
 
                 if (m_source == nullptr)
                 {
@@ -280,15 +319,16 @@ namespace chrome::draw
                         return false;
                     }
 
-                    std::memset(bits, 0, static_cast<std::size_t>(width) * height * 4);
                     bool rendered = false;
                     {
+                        std::memset(bits, 0, static_cast<std::size_t>(width) * height * 4);
                         Gdiplus::Bitmap canvas(width, height, width * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
                         Gdiplus::Graphics g(&canvas);
                         if (g.GetLastStatus() == Gdiplus::Ok)
                         {
                             quality(g);
-                            render(g, dock_rect{margin, margin, area.width, area.height});
+                            gdi_canvas painter(g);
+                            render(painter, dock_rect{margin, margin, area.width, area.height});
                             g.Flush(Gdiplus::FlushIntentionSync);
                             rendered = g.GetLastStatus() == Gdiplus::Ok;
                         }
@@ -303,6 +343,7 @@ namespace chrome::draw
                     m_next = (m_next + 1) % Capacity;
                     if (slot.image != nullptr)
                         DeleteObject(slot.image);
+                    direct2d::gpu_release_surface(slot.surface);
                     slot = {key, image};
                 }
 
@@ -320,7 +361,45 @@ namespace chrome::draw
             {
                 Key key{};
                 HBITMAP image{nullptr};
+                direct2d::gpu_surface* surface{nullptr};
             };
+
+            template<typename Paint>
+            [[nodiscard]] bool paint_gpu(HDC dc, const dock_rect& area, std::int32_t margin, std::int32_t width, std::int32_t height,
+                const Key& key, const Paint& render) noexcept
+            {
+                direct2d::gpu_surface* surface = nullptr;
+                for (auto& entry : m_entries)
+                {
+                    if (entry.key == key && direct2d::gpu_surface_ready(entry.surface))
+                    {
+                        surface = entry.surface;
+                        break;
+                    }
+                }
+                if (surface == nullptr)
+                {
+                    auto& slot = m_entries[m_next];
+                    m_next = (m_next + 1) % Capacity;
+                    if (slot.image != nullptr)
+                    {
+                        DeleteObject(slot.image);
+                        slot.image = nullptr;
+                    }
+                    if (!direct2d::gpu_begin_surface(dc, slot.surface, width, height, 0))
+                    {
+                        direct2d::gpu_release_surface(slot.surface);
+                        return false;
+                    }
+                    direct2d::gpu_clear_surface(dc);
+                    render(*direct2d::gpu_canvas(dc), dock_rect{margin, margin, area.width, area.height});
+                    direct2d::gpu_end_surface();
+                    slot.key = key;
+                    surface = slot.surface;
+                }
+                direct2d::gpu_draw_surface(dc, surface, {area.x - margin, area.y - margin, width, height}, {0, 0, width, height});
+                return true;
+            }
 
             sprite m_entries[Capacity]{};
             std::uint32_t m_next{0};
@@ -338,14 +417,14 @@ namespace chrome::draw
             [[nodiscard]] bool operator==(const rounded_key&) const noexcept = default;
         };
 
-        void rounded_into(Gdiplus::Graphics& g, const dock_rect& area, std::int32_t radius, std::uint32_t face, std::uint32_t edge) noexcept
+        void gdi_canvas::rounded(const dock_rect& area, float radius, std::uint32_t face, std::uint32_t edge) noexcept
         {
             Gdiplus::GraphicsPath path;
-            rounded_path(path, area, static_cast<float>(radius));
+            rounded_path(path, area, radius);
             const Gdiplus::SolidBrush brush(gp(face));
             const Gdiplus::Pen pen(gp(edge), 1.0f);
-            g.FillPath(&brush, &path);
-            g.DrawPath(&pen, &path);
+            m_graphics.FillPath(&brush, &path);
+            m_graphics.DrawPath(&pen, &path);
         }
 
         // Control text is UTF-8. Whatever does not convert shows as nothing.
@@ -359,6 +438,30 @@ namespace chrome::draw
         }
     }
 
+    dock_rect expand_bounds(const dock_rect& area, std::int32_t margin) noexcept
+    {
+        return {area.x - margin, area.y - margin, area.width + 2 * margin, area.height + 2 * margin};
+    }
+
+    bool set_backend(render_backend requested) noexcept
+    {
+        switch (requested)
+        {
+        case render_backend::gdi:
+            break;
+        case render_backend::direct2d:
+            if (!direct2d::gpu_available())
+                return false;
+            break;
+        default:
+            return false;
+        }
+        g_backend = requested;
+        return true;
+    }
+
+    render_backend backend() noexcept { return g_backend; }
+
     frame::frame(void* dc) noexcept
     {
         static_assert(sizeof(shared_graphics) <= sizeof(m_storage));
@@ -371,6 +474,29 @@ namespace chrome::draw
         g_shared->depth = 0;
     }
 
+    frame::frame(void* dc, std::int32_t width, std::int32_t height, std::uint32_t background) noexcept
+        : frame(dc)
+    {
+        if (g_backend == render_backend::direct2d && direct2d::gpu_begin_frame(static_cast<HDC>(dc), width, height, background))
+        {
+            m_gpu = true;
+            g_shared->active = false;
+        }
+    }
+
+    bool frame::finish() noexcept
+    {
+        if (!m_gpu)
+            return true;
+        while (g_shared->depth > 0)
+        {
+            const auto depth = g_shared->depth;
+            unclip(depth <= 8 ? g_shared->clip_dc[depth - 1] : g_shared->dc);
+        }
+        m_gpu = false;
+        return direct2d::gpu_end_frame();
+    }
+
     frame::~frame()
     {
         // Release native clipping resources even if a panel returned before unclip.
@@ -380,6 +506,7 @@ namespace chrome::draw
             unclip(depth <= 8 ? g_shared->clip_dc[depth - 1] : g_shared->dc);
         }
         g_shared->graphics.reset();
+        (void)finish();
         // Destroying a Graphics backed by a compatible bitmap can restore its last HDC clip. Put back the caller's clip.
         if (g_shared->frame_clip_saved)
             restore_clip(g_shared->dc, g_shared->frame_clip);
@@ -390,6 +517,8 @@ namespace chrome::draw
     void clip(void* dc_handle, const dock_rect& area) noexcept
     {
         const HDC dc = static_cast<HDC>(dc_handle);
+        if (g_backend == render_backend::direct2d)
+            direct2d::gpu_clip(dc, area);
         const std::int32_t slot = g_shared->depth < 8 ? g_shared->depth : 7;
         bool pushed = false;
         Gdiplus::Graphics* graphics = nullptr;
@@ -452,6 +581,8 @@ namespace chrome::draw
 
         if (g_shared->depth <= 0)
             return;
+        if (g_backend == render_backend::direct2d)
+            direct2d::gpu_unclip(dc);
 
         --g_shared->depth;
 
@@ -482,6 +613,12 @@ namespace chrome::draw
         if (bgra == nullptr || width == 0 || height == 0 || area.width <= 0 || area.height <= 0)
             return;
 
+        if (g_backend == render_backend::direct2d && direct2d::gpu_active(static_cast<HDC>(dc)))
+        {
+            if (!direct2d::gpu_image(static_cast<HDC>(dc), area, bgra, width, height))
+                direct2d::gpu_fail_frame();
+            return;
+        }
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = static_cast<LONG>(width);
@@ -508,6 +645,11 @@ namespace chrome::draw
 
     void fill(void* dc, const dock_rect& area, std::uint32_t colour) noexcept
     {
+        if (g_backend == render_backend::direct2d && direct2d::gpu_active(static_cast<HDC>(dc)))
+        {
+            direct2d::gpu_fill(static_cast<HDC>(dc), area, colour);
+            return;
+        }
         const RECT rect{area.x, area.y, area.x + area.width, area.y + area.height};
         const HBRUSH brush = CreateSolidBrush(rgb(colour));
         FillRect(static_cast<HDC>(dc), &rect, brush);
@@ -523,30 +665,23 @@ namespace chrome::draw
         const rounded_key key{area.width, area.height, scaled_radius, face, edge};
         static thread_local sprite_cache<rounded_key, 128, 32768> cache;
         if (area.width > 1 && area.height > 1 && cache.paint(static_cast<HDC>(dc), area, 1, key,
-            [&](Gdiplus::Graphics& g, const dock_rect& inside) noexcept { rounded_into(g, inside, scaled_radius, face, edge); }))
+            [&](shape_canvas& c, const dock_rect& inside) noexcept { c.rounded(inside, static_cast<float>(scaled_radius), face, edge); }))
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        rounded_into(lease.get(), area, scaled_radius, face, edge);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { c.rounded(area, static_cast<float>(scaled_radius), face, edge); });
     }
 
     void outline(void* dc, const dock_rect& area, std::int32_t radius, std::uint32_t colour, float width) noexcept
     {
         if (!gdiplus_ready())
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        Gdiplus::Graphics& g = lease.get();
-        Gdiplus::GraphicsPath path;
-        rounded_path(path, area, static_cast<float>(px(radius)));
-        const Gdiplus::Pen pen(gp(colour), width);
-        g.DrawPath(&pen, &path);
+        paint_shape(dc,
+            [&](shape_canvas& c) noexcept { c.outline(area, static_cast<float>(px(radius)), colour, width); });
     }
 
     namespace
     {
         // The layers of a shadow, drawn from the outside in so the weak outer ones lie under the strong inner ones.
-        void shadow_into(Gdiplus::Graphics& g, const dock_rect& area, std::int32_t radius, std::int32_t spread, std::int32_t drop, float strength) noexcept
+        void gdi_canvas::shadow(const dock_rect& area, std::int32_t radius, std::int32_t spread, std::int32_t drop, float strength) noexcept
         {
             const std::int32_t reach = px(spread);
             const std::int32_t steps = std::min(reach, 12);
@@ -561,18 +696,18 @@ namespace chrome::draw
                 Gdiplus::GraphicsPath path;
                 rounded_path(path, layer, static_cast<float>(px(radius) + grow));
                 const Gdiplus::SolidBrush brush(Gdiplus::Color(alpha, 0, 0, 0));
-                g.FillPath(&brush, &path);
+                m_graphics.FillPath(&brush, &path);
             }
         }
 
-        void gradient_into(Gdiplus::Graphics& g, const dock_rect& area, std::int32_t radius, std::uint32_t top, std::uint32_t bottom, std::uint32_t edge, bool light) noexcept
+        void gdi_canvas::gradient(const dock_rect& area, std::int32_t radius, std::uint32_t top, std::uint32_t bottom, std::uint32_t edge, bool light) noexcept
         {
             Gdiplus::GraphicsPath path;
             rounded_path(path, area, static_cast<float>(px(radius)));
             const Gdiplus::LinearGradientBrush brush(Gdiplus::Point(area.x, area.y), Gdiplus::Point(area.x, area.y + area.height), gp(top), gp(bottom));
             const Gdiplus::Pen pen(gp(edge), 1.0f);
-            g.FillPath(&brush, &path);
-            g.DrawPath(&pen, &path);
+            m_graphics.FillPath(&brush, &path);
+            m_graphics.DrawPath(&pen, &path);
 
             if (light)
             {
@@ -580,7 +715,7 @@ namespace chrome::draw
                 const float inset = static_cast<float>(px(radius)) * 0.8f + 1.0f;
                 const Gdiplus::Pen shine(Gdiplus::Color(60, 255, 255, 255), 1.0f);
                 const float line_y = static_cast<float>(area.y) + 1.5f;
-                g.DrawLine(&shine, static_cast<float>(area.x) + inset, line_y, static_cast<float>(area.x + area.width) - inset, line_y);
+                m_graphics.DrawLine(&shine, static_cast<float>(area.x) + inset, line_y, static_cast<float>(area.x + area.width) - inset, line_y);
             }
         }
 
@@ -607,18 +742,16 @@ namespace chrome::draw
     {
         if (!gdiplus_ready() || spread <= 0)
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        shadow_into(lease.get(), area, radius, spread, drop, strength);
+        paint_shape(dc,
+            [&](shape_canvas& c) noexcept { c.shadow(area, radius, spread, drop, strength); });
     }
 
     void gradient(void* dc, const dock_rect& area, std::int32_t radius, std::uint32_t top, std::uint32_t bottom, std::uint32_t edge, bool light) noexcept
     {
         if (!gdiplus_ready() || area.width <= 1 || area.height <= 1)
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        gradient_into(lease.get(), area, radius, top, bottom, edge, light);
+        paint_shape(dc,
+            [&](shape_canvas& c) noexcept { c.gradient(area, radius, top, bottom, edge, light); });
     }
 
     void raised(void* dc, const dock_rect& area, std::int32_t radius, std::uint32_t top, std::uint32_t bottom, std::uint32_t edge, bool light, std::int32_t spread,
@@ -641,49 +774,59 @@ namespace chrome::draw
         key.light = light ? 1 : 0;
 
         const std::int32_t margin = px(spread) + px(drop) + 2;
-        const auto render = [&](Gdiplus::Graphics& g, const dock_rect& inside) noexcept {
+        const auto render = [&](shape_canvas& c, const dock_rect& inside) noexcept {
             if (spread > 0)
-                shadow_into(g, inside, radius, spread, drop, strength);
-            gradient_into(g, inside, radius, top, bottom, edge, light);
+                c.shadow(inside, radius, spread, drop, strength);
+            c.gradient(inside, radius, top, bottom, edge, light);
         };
 
         static thread_local sprite_cache<raised_key, 96, 262144> cache;
         if (cache.paint(static_cast<HDC>(dc), area, margin, key, render))
             return;
 
-        scoped_graphics lease(static_cast<HDC>(dc));
-        render(lease.get(), area);
+        paint_shape(dc,
+            [&](shape_canvas& c) noexcept { render(c, area); });
     }
 
     void ellipse(void* dc, const dock_rect& area, std::uint32_t face, std::uint32_t edge) noexcept
     {
         if (!gdiplus_ready())
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        Gdiplus::Graphics& g = lease.get();
-        const Gdiplus::RectF box(static_cast<float>(area.x) + 0.5f, static_cast<float>(area.y) + 0.5f,
-            static_cast<float>(area.width) - 1.0f, static_cast<float>(area.height) - 1.0f);
-        const Gdiplus::SolidBrush brush(gp(face));
-        const Gdiplus::Pen pen(gp(edge), 1.0f);
-        g.FillEllipse(&brush, box);
-        g.DrawEllipse(&pen, box);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { c.ellipse(area, face, edge); });
     }
 
     namespace
     {
-        void disc_into(Gdiplus::Graphics& g, float centre_x, float centre_y, float radius, std::uint32_t face, std::uint32_t edge, float edge_width) noexcept
+        void gdi_canvas::outline(const dock_rect& area, float radius, std::uint32_t colour, float width) noexcept
+        {
+            Gdiplus::GraphicsPath path;
+            rounded_path(path, area, radius);
+            const Gdiplus::Pen pen(gp(colour), width);
+            m_graphics.DrawPath(&pen, &path);
+        }
+
+        void gdi_canvas::ellipse(const dock_rect& area, std::uint32_t face, std::uint32_t edge) noexcept
+        {
+            const Gdiplus::RectF box(static_cast<float>(area.x) + 0.5f, static_cast<float>(area.y) + 0.5f,
+                static_cast<float>(area.width) - 1.0f, static_cast<float>(area.height) - 1.0f);
+            const Gdiplus::SolidBrush brush(gp(face));
+            const Gdiplus::Pen pen(gp(edge), 1.0f);
+            m_graphics.FillEllipse(&brush, box);
+            m_graphics.DrawEllipse(&pen, box);
+        }
+
+        void gdi_canvas::disc(float centre_x, float centre_y, float radius, std::uint32_t face, std::uint32_t edge, float edge_width) noexcept
         {
             // The edge is drawn through the middle of its width, so the circle is pulled in by half of it to keep its size.
             const float r = std::max(radius - edge_width * 0.5f, 0.5f);
             const Gdiplus::RectF box(centre_x - r, centre_y - r, r * 2.0f, r * 2.0f);
             const Gdiplus::SolidBrush brush(gp(face));
-            g.FillEllipse(&brush, box);
+            m_graphics.FillEllipse(&brush, box);
 
             if (edge_width > 0.0f)
             {
                 const Gdiplus::Pen pen(gp(edge), edge_width);
-                g.DrawEllipse(&pen, box);
+                m_graphics.DrawEllipse(&pen, box);
             }
         }
     }
@@ -692,9 +835,7 @@ namespace chrome::draw
     {
         if (!gdiplus_ready())
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        disc_into(lease.get(), centre_x, centre_y, radius, face, edge, edge_width);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { c.disc(centre_x, centre_y, radius, face, edge, edge_width); });
     }
 
     layer::layer(void* dc, const dock_rect& area, std::int32_t scale) noexcept
@@ -702,6 +843,14 @@ namespace chrome::draw
     {
         if (!gdiplus_ready() || area.width <= 0 || area.height <= 0)
             return;
+
+        if (g_backend == render_backend::direct2d && direct2d::gpu_active(static_cast<HDC>(dc)))
+        {
+            m_native_layer = direct2d::gpu_begin_layer(static_cast<HDC>(dc), area.width * m_scale, area.height * m_scale);
+            if (m_native_layer == nullptr)
+                direct2d::gpu_fail_frame();
+            return;
+        }
 
         auto* bitmap = new Gdiplus::Bitmap(area.width * m_scale, area.height * m_scale, PixelFormat32bppPARGB);
         auto* graphics = new Gdiplus::Graphics(bitmap);
@@ -718,14 +867,19 @@ namespace chrome::draw
 
     void layer::disc(float centre_x, float centre_y, float radius, std::uint32_t face, std::uint32_t edge, float edge_width) noexcept
     {
-        if (m_graphics == nullptr)
+        if (m_graphics == nullptr && m_native_layer == nullptr)
             return;
 
-        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
         const float k = static_cast<float>(m_scale);
         const float cx = (centre_x - static_cast<float>(m_area.x)) * k;
         const float cy = (centre_y - static_cast<float>(m_area.y)) * k;
         const float width = edge_width * k;
+        if (m_native_layer != nullptr)
+        {
+            static_cast<direct2d::canvas*>(m_native_layer)->disc(cx, cy, radius * k, face, edge, width);
+            return;
+        }
+        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
         const float r = std::max(radius * k - width * 0.5f, 0.5f);
         const Gdiplus::RectF box(cx - r, cy - r, r * 2.0f, r * 2.0f);
         const Gdiplus::SolidBrush brush(gp(face));
@@ -740,14 +894,21 @@ namespace chrome::draw
 
     void layer::polyline(const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept
     {
-        if (m_graphics == nullptr || count < 2)
+        if ((m_graphics == nullptr && m_native_layer == nullptr) || count < 2)
             return;
 
-        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
         const float k = static_cast<float>(m_scale);
-        Gdiplus::PointF converted[64];
         count = std::min<std::uint32_t>(count, 64);
-
+        if (m_native_layer != nullptr)
+        {
+            point converted[64];
+            for (std::uint32_t i = 0; i < count; ++i)
+                converted[i] = {(points[i].x - static_cast<float>(m_area.x)) * k, (points[i].y - static_cast<float>(m_area.y)) * k};
+            static_cast<direct2d::canvas*>(m_native_layer)->polyline(converted, count, colour, width * k);
+            return;
+        }
+        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
+        Gdiplus::PointF converted[64];
         for (std::uint32_t i = 0; i < count; ++i)
             converted[i] = Gdiplus::PointF((points[i].x - static_cast<float>(m_area.x)) * k, (points[i].y - static_cast<float>(m_area.y)) * k);
 
@@ -760,14 +921,21 @@ namespace chrome::draw
 
     void layer::polygon(const point* points, std::uint32_t count, std::uint32_t colour) noexcept
     {
-        if (m_graphics == nullptr || count < 3)
+        if ((m_graphics == nullptr && m_native_layer == nullptr) || count < 3)
             return;
 
-        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
         const float k = static_cast<float>(m_scale);
-        Gdiplus::PointF converted[64];
         count = std::min<std::uint32_t>(count, 64);
-
+        if (m_native_layer != nullptr)
+        {
+            point converted[64];
+            for (std::uint32_t i = 0; i < count; ++i)
+                converted[i] = {(points[i].x - static_cast<float>(m_area.x)) * k, (points[i].y - static_cast<float>(m_area.y)) * k};
+            static_cast<direct2d::canvas*>(m_native_layer)->polygon(converted, count, colour);
+            return;
+        }
+        auto& g = *static_cast<Gdiplus::Graphics*>(m_graphics);
+        Gdiplus::PointF converted[64];
         for (std::uint32_t i = 0; i < count; ++i)
             converted[i] = Gdiplus::PointF((points[i].x - static_cast<float>(m_area.x)) * k, (points[i].y - static_cast<float>(m_area.y)) * k);
 
@@ -777,30 +945,36 @@ namespace chrome::draw
 
     void layer::flush() noexcept
     {
-        if (m_graphics == nullptr)
-            return;
-
-        delete static_cast<Gdiplus::Graphics*>(m_graphics);
-        m_graphics = nullptr;
-        auto* bitmap = static_cast<Gdiplus::Bitmap*>(m_bitmap);
-        m_bitmap = nullptr;
-
-        {
+        const auto composite = [&](Gdiplus::Bitmap& bitmap) noexcept {
             scoped_graphics lease(static_cast<HDC>(m_dc));
             Gdiplus::Graphics& g = lease.get();
             const Gdiplus::InterpolationMode mode = g.GetInterpolationMode();
             g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            g.DrawImage(bitmap, Gdiplus::Rect(m_area.x, m_area.y, m_area.width, m_area.height), 0, 0, m_area.width * m_scale, m_area.height * m_scale,
+            g.DrawImage(&bitmap, Gdiplus::Rect(m_area.x, m_area.y, m_area.width, m_area.height), 0, 0, m_area.width * m_scale, m_area.height * m_scale,
                 Gdiplus::UnitPixel);
             g.SetInterpolationMode(mode);
+        };
+
+        if (m_native_layer != nullptr)
+        {
+            direct2d::gpu_end_layer(static_cast<HDC>(m_dc), m_area);
+            m_native_layer = nullptr;
+            return;
         }
 
+        if (m_graphics == nullptr)
+            return;
+        delete static_cast<Gdiplus::Graphics*>(m_graphics);
+        m_graphics = nullptr;
+        auto* bitmap = static_cast<Gdiplus::Bitmap*>(m_bitmap);
+        m_bitmap = nullptr;
+        composite(*bitmap);
         delete bitmap;
     }
 
     namespace
     {
-        void polygon_into(Gdiplus::Graphics& g, const point* points, std::uint32_t count, std::uint32_t colour) noexcept
+        void gdi_canvas::polygon(const point* points, std::uint32_t count, std::uint32_t colour) noexcept
         {
             Gdiplus::PointF converted[64];
             count = std::min<std::uint32_t>(count, 64);
@@ -809,10 +983,10 @@ namespace chrome::draw
                 converted[i] = Gdiplus::PointF(points[i].x, points[i].y);
 
             const Gdiplus::SolidBrush brush(gp(colour));
-            g.FillPolygon(&brush, converted, static_cast<INT>(count));
+            m_graphics.FillPolygon(&brush, converted, static_cast<INT>(count));
         }
 
-        void polyline_into(Gdiplus::Graphics& g, const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept
+        void gdi_canvas::polyline(const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept
         {
             Gdiplus::PointF converted[64];
             count = std::min<std::uint32_t>(count, 64);
@@ -824,7 +998,7 @@ namespace chrome::draw
             pen.SetLineJoin(Gdiplus::LineJoinRound);
             pen.SetStartCap(Gdiplus::LineCapRound);
             pen.SetEndCap(Gdiplus::LineCapRound);
-            g.DrawLines(&pen, converted, static_cast<INT>(count));
+            m_graphics.DrawLines(&pen, converted, static_cast<INT>(count));
         }
     }
 
@@ -832,18 +1006,14 @@ namespace chrome::draw
     {
         if (count < 3 || !gdiplus_ready())
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        polygon_into(lease.get(), points, count, colour);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { c.polygon(points, count, colour); });
     }
 
     void polyline(void* dc, const point* points, std::uint32_t count, std::uint32_t colour, float width) noexcept
     {
         if (count < 2 || !gdiplus_ready())
             return;
-
-        scoped_graphics lease(static_cast<HDC>(dc));
-        polyline_into(lease.get(), points, count, colour, width);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { c.polyline(points, count, colour, width); });
     }
 
     namespace
@@ -963,6 +1133,14 @@ namespace chrome::draw
         RECT rect{area.x, area.y, area.x + area.width, area.y + area.height};
         const HFONT font = variant_font(dc, flags);
         const HGDIOBJ previous = font != nullptr ? SelectObject(dc, font) : nullptr;
+        if (g_backend == render_backend::direct2d && direct2d::gpu_active(dc))
+        {
+            if (!direct2d::gpu_text(dc, area, wide, length, colour, format_of(flags)))
+                direct2d::gpu_fail_frame();
+            if (font != nullptr)
+                SelectObject(dc, previous);
+            return;
+        }
         SetTextColor(dc, rgb(colour));
         // Restoring a clip puts the background mode back to opaque, which would paint a box behind the text.
         SetBkMode(dc, TRANSPARENT);
@@ -992,6 +1170,14 @@ namespace chrome::draw
         RECT rect{area.x, area.y, area.x + area.width, area.y + area.height};
         const HFONT font = variant_font(dc, flags);
         const HGDIOBJ previous = font != nullptr ? SelectObject(dc, font) : nullptr;
+        if (g_backend == render_backend::direct2d && direct2d::gpu_active(dc))
+        {
+            if (!direct2d::gpu_text(dc, area, text, length, colour, format_of(flags)))
+                direct2d::gpu_fail_frame();
+            if (font != nullptr)
+                SelectObject(dc, previous);
+            return;
+        }
         SetTextColor(dc, rgb(colour));
         DrawTextW(dc, text, length, &rect, format_of(flags));
 
@@ -1019,7 +1205,7 @@ namespace chrome::draw
             xs[i + 1] = partial[count - 1];
     }
 
-    static void icon_into(Gdiplus::Graphics& g, icon_kind kind, const dock_rect& box, std::uint32_t colour) noexcept
+    static void icon_into(shape_canvas& g, icon_kind kind, const dock_rect& box, std::uint32_t colour) noexcept
     {
         const float left = static_cast<float>(box.x);
         const float top = static_cast<float>(box.y);
@@ -1039,22 +1225,22 @@ namespace chrome::draw
         {
             const point horizontal[2] = {{left + cap, mid_y}, {right - cap, mid_y}};
             const point vertical[2] = {{mid_x, top + cap}, {mid_x, bottom - cap}};
-            polyline_into(g, horizontal, 2, colour, stroke);
-            polyline_into(g, vertical, 2, colour, stroke);
+            g.polyline(horizontal, 2, colour, stroke);
+            g.polyline(vertical, 2, colour, stroke);
             break;
         }
         case icon_kind::play:
         {
             const point triangle[3] = {{left + static_cast<float>(px(2)), top}, {right, mid_y}, {left + static_cast<float>(px(2)), bottom}};
-            polygon_into(g, triangle, 3, colour);
+            g.polygon(triangle, 3, colour);
             break;
         }
         case icon_kind::cross:
         {
             const point down[2] = {{left + inset + cap, top + inset + cap}, {right - inset - cap, bottom - inset - cap}};
             const point up[2] = {{right - inset - cap, top + inset + cap}, {left + inset + cap, bottom - inset - cap}};
-            polyline_into(g, down, 2, colour, stroke);
-            polyline_into(g, up, 2, colour, stroke);
+            g.polyline(down, 2, colour, stroke);
+            g.polyline(up, 2, colour, stroke);
             break;
         }
         case icon_kind::menu:
@@ -1062,7 +1248,7 @@ namespace chrome::draw
             {
                 const float y = top + static_cast<float>(px(2) + row * px(4));
                 const point bar[2] = {{left + cap, y}, {right - cap, y}};
-                polyline_into(g, bar, 2, colour, stroke);
+                g.polyline(bar, 2, colour, stroke);
             }
 
             break;
@@ -1070,7 +1256,7 @@ namespace chrome::draw
         {
             const point mark[3] = {{left + inset + cap, top + static_cast<float>(px(6))}, {left + static_cast<float>(px(4)), bottom - static_cast<float>(px(2)) - cap * 0.5f},
                 {right - inset - cap * 0.5f, top + static_cast<float>(px(2)) + cap * 0.5f}};
-            polyline_into(g, mark, 3, colour, stroke);
+            g.polyline(mark, 3, colour, stroke);
             break;
         }
         case icon_kind::trash:
@@ -1081,9 +1267,9 @@ namespace chrome::draw
             const point handle[2] = {{mid_x - static_cast<float>(px(2)), top + inset}, {mid_x + static_cast<float>(px(2)), top + inset}};
             const point body[5] = {{left + static_cast<float>(px(2)), lid}, {left + static_cast<float>(px(3)), bottom - inset},
                 {right - static_cast<float>(px(3)), bottom - inset}, {right - static_cast<float>(px(2)), lid}, {left + static_cast<float>(px(2)), lid}};
-            polyline_into(g, bar, 2, colour, thin);
-            polyline_into(g, handle, 2, colour, thin);
-            polyline_into(g, body, 5, colour, thin);
+            g.polyline(bar, 2, colour, thin);
+            g.polyline(handle, 2, colour, thin);
+            g.polyline(body, 5, colour, thin);
             break;
         }
         case icon_kind::stack:
@@ -1092,8 +1278,8 @@ namespace chrome::draw
             const float s = static_cast<float>(px(3));
             const point back[3] = {{left + s, top + inset}, {right - inset, top + inset}, {right - inset, bottom - s}};
             const point front[5] = {{left + inset, top + s}, {right - s, top + s}, {right - s, bottom - inset}, {left + inset, bottom - inset}, {left + inset, top + s}};
-            polyline_into(g, back, 3, colour, thin);
-            polyline_into(g, front, 5, colour, thin);
+            g.polyline(back, 3, colour, thin);
+            g.polyline(front, 5, colour, thin);
             break;
         }
         case icon_kind::arrow_down:
@@ -1104,9 +1290,9 @@ namespace chrome::draw
             const point head[3] = {{mid_x - static_cast<float>(px(3)), base - static_cast<float>(px(6))}, {mid_x, base - static_cast<float>(px(3))},
                 {mid_x + static_cast<float>(px(3)), base - static_cast<float>(px(6))}};
             const point floor[2] = {{left + inset, base}, {right - inset, base}};
-            polyline_into(g, line, 2, colour, thin);
-            polyline_into(g, head, 3, colour, thin);
-            polyline_into(g, floor, 2, colour, thin);
+            g.polyline(line, 2, colour, thin);
+            g.polyline(head, 3, colour, thin);
+            g.polyline(floor, 2, colour, thin);
             break;
         }
         case icon_kind::clock:
@@ -1122,8 +1308,8 @@ namespace chrome::draw
             }
 
             const point hands[3] = {{mid_x, top + inset + static_cast<float>(px(3))}, {mid_x, mid_y}, {mid_x + static_cast<float>(px(3)), mid_y + static_cast<float>(px(2))}};
-            polyline_into(g, ring, 25, colour, thin);
-            polyline_into(g, hands, 3, colour, thin);
+            g.polyline(ring, 25, colour, thin);
+            g.polyline(hands, 3, colour, thin);
             break;
         }
         case icon_kind::panel:
@@ -1132,8 +1318,8 @@ namespace chrome::draw
             const float split = top + (bottom - top) * 0.6f;
             const point frame[5] = {{left + inset, top + inset}, {right - inset, top + inset}, {right - inset, bottom - inset}, {left + inset, bottom - inset}, {left + inset, top + inset}};
             const point rule[2] = {{left + inset, split}, {right - inset, split}};
-            polyline_into(g, frame, 5, colour, thin);
-            polyline_into(g, rule, 2, colour, thin);
+            g.polyline(frame, 5, colour, thin);
+            g.polyline(rule, 2, colour, thin);
             break;
         }
         case icon_kind::filter:
@@ -1142,7 +1328,7 @@ namespace chrome::draw
             const float neck = static_cast<float>(px(2));
             const point funnel[7] = {{left + inset, top + inset}, {right - inset, top + inset}, {mid_x + neck * 0.75f, mid_y}, {mid_x + neck * 0.75f, bottom - inset},
                 {mid_x - neck * 0.75f, bottom - static_cast<float>(px(3))}, {mid_x - neck * 0.75f, mid_y}, {left + inset, top + inset}};
-            polyline_into(g, funnel, 7, colour, thin);
+            g.polyline(funnel, 7, colour, thin);
             break;
         }
         case icon_kind::undo:
@@ -1155,15 +1341,15 @@ namespace chrome::draw
             const auto at = [&](float x, float y) { return point{left + (flip ? 12.0f - x : x) * u, top + y * u}; };
             const point head[3] = {at(4.5f, 1.5f), at(1.5f, 4.5f), at(4.5f, 7.5f)};
             const point body[4] = {at(1.5f, 4.5f), at(7.0f, 4.5f), at(10.5f, 6.5f), at(7.5f, 10.0f)};
-            polyline_into(g, head, 3, colour, thin);
-            polyline_into(g, body, 4, colour, thin);
+            g.polyline(head, 3, colour, thin);
+            g.polyline(body, 4, colour, thin);
             break;
         }
         case icon_kind::stop:
         {
             const float u = (right - left) / 12.0f;
             const point square[4] = {{left + 2.0f * u, top + 2.0f * u}, {left + 10.0f * u, top + 2.0f * u}, {left + 10.0f * u, top + 10.0f * u}, {left + 2.0f * u, top + 10.0f * u}};
-            polygon_into(g, square, 4, colour);
+            g.polygon(square, 4, colour);
             break;
         }
         case icon_kind::pause:
@@ -1171,8 +1357,8 @@ namespace chrome::draw
             const float u = (right - left) / 12.0f;
             const point first[4] = {{left + 2.5f * u, top + 1.5f * u}, {left + 5.0f * u, top + 1.5f * u}, {left + 5.0f * u, top + 10.5f * u}, {left + 2.5f * u, top + 10.5f * u}};
             const point second[4] = {{left + 7.0f * u, top + 1.5f * u}, {left + 9.5f * u, top + 1.5f * u}, {left + 9.5f * u, top + 10.5f * u}, {left + 7.0f * u, top + 10.5f * u}};
-            polygon_into(g, first, 4, colour);
-            polygon_into(g, second, 4, colour);
+            g.polygon(first, 4, colour);
+            g.polygon(second, 4, colour);
             break;
         }
         case icon_kind::save:
@@ -1183,9 +1369,9 @@ namespace chrome::draw
             const point body[6] = {at(1.0f, 1.0f), at(8.5f, 1.0f), at(11.0f, 3.5f), at(11.0f, 11.0f), at(1.0f, 11.0f), at(1.0f, 1.0f)};
             const point shutter[4] = {at(3.5f, 1.0f), at(3.5f, 4.0f), at(7.5f, 4.0f), at(7.5f, 1.0f)};
             const point label[4] = {at(3.0f, 11.0f), at(3.0f, 7.0f), at(9.0f, 7.0f), at(9.0f, 11.0f)};
-            polyline_into(g, body, 6, colour, thin);
-            polyline_into(g, shutter, 4, colour, thin);
-            polyline_into(g, label, 4, colour, thin);
+            g.polyline(body, 6, colour, thin);
+            g.polyline(shutter, 4, colour, thin);
+            g.polyline(label, 4, colour, thin);
             break;
         }
         case icon_kind::folder:
@@ -1194,7 +1380,7 @@ namespace chrome::draw
             const float thin = stroke * 0.85f;
             const auto at = [&](float x, float y) { return point{left + x * u, top + y * u}; };
             const point outline[7] = {at(1.0f, 2.5f), at(4.5f, 2.5f), at(6.0f, 4.0f), at(11.0f, 4.0f), at(11.0f, 10.0f), at(1.0f, 10.0f), at(1.0f, 2.5f)};
-            polyline_into(g, outline, 7, colour, thin);
+            g.polyline(outline, 7, colour, thin);
             break;
         }
         case icon_kind::sun:
@@ -1210,14 +1396,14 @@ namespace chrome::draw
                 ring[i] = {mid_x + radius * std::cos(angle), mid_y + radius * std::sin(angle)};
             }
 
-            polyline_into(g, ring, 25, colour, thin);
+            g.polyline(ring, 25, colour, thin);
 
             for (int i = 0; i < 8; ++i)
             {
                 const float angle = static_cast<float>(i) * 6.2831853f / 8.0f;
                 const point ray[2] = {{mid_x + 4.1f * u * std::cos(angle), mid_y + 4.1f * u * std::sin(angle)},
                     {mid_x + 5.4f * u * std::cos(angle), mid_y + 5.4f * u * std::sin(angle)}};
-                polyline_into(g, ray, 2, colour, thin);
+                g.polyline(ray, 2, colour, thin);
             }
 
             break;
@@ -1243,7 +1429,7 @@ namespace chrome::draw
                 crescent[count++] = {left + (8.5f + 4.2f * std::cos(angle)) * u, top + (3.5f + 4.2f * std::sin(angle)) * u};
             }
 
-            polygon_into(g, crescent, count, colour);
+            g.polygon(crescent, count, colour);
             break;
         }
         case icon_kind::layout:
@@ -1254,9 +1440,9 @@ namespace chrome::draw
             const point frame[5] = {at(1.0f, 1.5f), at(11.0f, 1.5f), at(11.0f, 10.5f), at(1.0f, 10.5f), at(1.0f, 1.5f)};
             const point vertical[2] = {at(5.0f, 1.5f), at(5.0f, 10.5f)};
             const point horizontal[2] = {at(5.0f, 6.0f), at(11.0f, 6.0f)};
-            polyline_into(g, frame, 5, colour, thin);
-            polyline_into(g, vertical, 2, colour, thin);
-            polyline_into(g, horizontal, 2, colour, thin);
+            g.polyline(frame, 5, colour, thin);
+            g.polyline(vertical, 2, colour, thin);
+            g.polyline(horizontal, 2, colour, thin);
             break;
         }
         case icon_kind::home:
@@ -1267,9 +1453,9 @@ namespace chrome::draw
             const point roof[3] = {at(0.8f, 6.0f), at(6.0f, 1.3f), at(11.2f, 6.0f)};
             const point walls[4] = {at(2.4f, 5.0f), at(2.4f, 10.7f), at(9.6f, 10.7f), at(9.6f, 5.0f)};
             const point door[4] = {at(4.9f, 10.7f), at(4.9f, 7.6f), at(7.1f, 7.6f), at(7.1f, 10.7f)};
-            polyline_into(g, roof, 3, colour, thin);
-            polyline_into(g, walls, 4, colour, thin);
-            polyline_into(g, door, 4, colour, thin);
+            g.polyline(roof, 3, colour, thin);
+            g.polyline(walls, 4, colour, thin);
+            g.polyline(door, 4, colour, thin);
             break;
         }
         case icon_kind::code:
@@ -1279,8 +1465,8 @@ namespace chrome::draw
             const auto at = [&](float x, float y) { return point{left + x * u, top + y * u}; };
             const point open[3] = {at(4.4f, 2.8f), at(1.2f, 6.0f), at(4.4f, 9.2f)};
             const point close[3] = {at(7.6f, 2.8f), at(10.8f, 6.0f), at(7.6f, 9.2f)};
-            polyline_into(g, open, 3, colour, thin);
-            polyline_into(g, close, 3, colour, thin);
+            g.polyline(open, 3, colour, thin);
+            g.polyline(close, 3, colour, thin);
             break;
         }
         case icon_kind::grid:
@@ -1296,7 +1482,7 @@ namespace chrome::draw
                     const float x = 1.5f + 5.0f * static_cast<float>(column);
                     const float y = 1.5f + 5.0f * static_cast<float>(row);
                     const point box[5] = {at(x, y), at(x + 3.5f, y), at(x + 3.5f, y + 3.5f), at(x, y + 3.5f), at(x, y)};
-                    polyline_into(g, box, 5, colour, thin);
+                    g.polyline(box, 5, colour, thin);
                 }
             }
 
@@ -1313,8 +1499,8 @@ namespace chrome::draw
                 const float y = 2.5f + 3.5f * static_cast<float>(row);
                 const point dot[2] = {at(1.3f, y), at(2.2f, y)};
                 const point line[2] = {at(4.0f, y), at(11.0f, y)};
-                polyline_into(g, dot, 2, colour, thin * 1.4f);
-                polyline_into(g, line, 2, colour, thin);
+                g.polyline(dot, 2, colour, thin * 1.4f);
+                g.polyline(line, 2, colour, thin);
             }
 
             break;
@@ -1338,17 +1524,17 @@ namespace chrome::draw
                 lid_bottom[i] = at(0.8f + 10.4f * t, 6.0f + lift);
             }
 
-            polyline_into(g, lid_top, k_steps + 1, colour, thin);
-            polyline_into(g, lid_bottom, k_steps + 1, colour, thin);
+            g.polyline(lid_top, k_steps + 1, colour, thin);
+            g.polyline(lid_bottom, k_steps + 1, colour, thin);
 
             if (kind == icon_kind::eye)
             {
-                disc_into(g, mid_x, mid_y, 1.7f * u, colour, colour, 0.0f);
+                g.disc(mid_x, mid_y, 1.7f * u, colour, colour, 0.0f);
             }
             else
             {
                 const point slash[2] = {at(2.0f, 10.6f), at(10.0f, 1.4f)};
-                polyline_into(g, slash, 2, colour, thin * 1.15f);
+                g.polyline(slash, 2, colour, thin * 1.15f);
             }
 
             break;
@@ -1378,10 +1564,9 @@ namespace chrome::draw
         const auto margin = std::max(px(2), 2);
         static thread_local sprite_cache<icon_key, 128, 16384> cache;
         if (box.width == box.height && box.width >= px(10) && cache.paint(static_cast<HDC>(dc), box, margin, key,
-            [&](Gdiplus::Graphics& g, const dock_rect& inside) noexcept { icon_into(g, kind, inside, colour); }))
+            [&](shape_canvas& c, const dock_rect& inside) noexcept { icon_into(c, kind, inside, colour); }))
             return;
 
-        scoped_graphics lease(static_cast<HDC>(dc));
-        icon_into(lease.get(), kind, box, colour);
+        paint_shape(dc, [&](shape_canvas& c) noexcept { icon_into(c, kind, box, colour); });
     }
 }

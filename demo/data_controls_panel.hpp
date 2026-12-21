@@ -78,6 +78,7 @@ namespace chrome
         // The panel needs its host to ask for a repaint when something changes.
         void bind(dock_host& host, panel_id id) noexcept;
 
+        [[nodiscard]] bool supports_gpu_paint() const noexcept override { return true; }
         void on_paint(void* dc, std::int32_t width, std::int32_t height) noexcept override;
         void on_mouse(const panel_mouse& mouse) noexcept override;
         [[nodiscard]] bool on_frame(std::uint64_t now_ms) noexcept override;

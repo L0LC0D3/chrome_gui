@@ -56,6 +56,9 @@ namespace chrome
     public:
         virtual ~panel_content() = default;
 
+        // Opt in for panels whose paint callbacks use chrome::draw for all drawing. The HDC remains available for measurement.
+        [[nodiscard]] virtual bool supports_gpu_paint() const noexcept { return false; }
+
         // dc is a Win32 HDC. The background is already the theme's panel colour, the UI font is selected and the
         // text background is transparent. Ask the host to repaint with dock_host::invalidate_panel.
         virtual void on_paint(void* dc, std::int32_t width, std::int32_t height) noexcept { (void)dc; (void)width; (void)height; }

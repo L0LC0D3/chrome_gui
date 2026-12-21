@@ -72,15 +72,8 @@ namespace chrome
                     buffer[y * area.width + x] = pixel(x, y);
             }
 
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = area.width;
-            info.bmiHeader.biHeight = -area.height;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            SetDIBitsToDevice(static_cast<HDC>(dc), area.x, area.y, static_cast<DWORD>(area.width), static_cast<DWORD>(area.height), 0, 0, 0,
-                static_cast<UINT>(area.height), buffer, &info, DIB_RGB_COLORS);
+            draw::image(dc, area, reinterpret_cast<const std::uint8_t*>(buffer),
+                static_cast<std::uint32_t>(area.width), static_cast<std::uint32_t>(area.height));
         }
 
         // A line of a colour round the edge of a rectangle.

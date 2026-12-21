@@ -5,6 +5,9 @@
 #include <windows.h>
 
 #include <chrome/app_icon.hpp>
+#include <chrome/controls/core/draw.hpp>
+
+#include <cstring>
 #include <chrome/dock_host.hpp>
 #include <chrome/toast.hpp>
 #include <demo/controls_panel.hpp>
@@ -67,8 +70,11 @@ namespace
     }
 }
 
-int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int)
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR arguments, int)
 {
+    if (std::strcmp(arguments, "--direct2d") == 0 && !chrome::draw::set_backend(chrome::render_backend::direct2d))
+        return 2;
+
     WNDCLASSEXW main_class{sizeof(main_class)};
     main_class.lpfnWndProc = main_proc;
     main_class.hInstance = instance;

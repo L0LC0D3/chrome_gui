@@ -483,8 +483,18 @@ namespace chrome
                     const HGDIOBJ old_font = SelectObject(target, g_font);
                     SetBkMode(target, TRANSPARENT);
                     SetTextColor(target, colour_of(theme().text));
-                    const draw::frame shapes(target);
-                    content->on_paint(target, client.right, client.bottom);
+                    bool painted = false;
+                    {
+                        draw::frame shapes(target, content->supports_gpu_paint() ? width : 0, height, theme().panel);
+                        content->on_paint(target, client.right, client.bottom);
+                        painted = shapes.finish();
+                    }
+                    if (!painted)
+                    {
+                        fill(target, client, theme().panel);
+                        const draw::frame shapes(target);
+                        content->on_paint(target, client.right, client.bottom);
+                    }
                     SelectObject(target, old_font);
                 }
 

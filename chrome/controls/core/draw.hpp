@@ -5,16 +5,30 @@
 #include <cstddef>
 #include <cstdint>
 
-// What controls draw with. Colours are 0xRRGGBB, rectangles are in the client pixels of the panel, and dc is a Win32 HDC.
+namespace chrome
+{
+    enum class render_backend : std::uint8_t { gdi, direct2d };
+}
+
+// Colours are 0xRRGGBB, rectangles are in the client pixels of the panel, and dc is a Win32 HDC.
 namespace chrome::draw
 {
+    // Select the renderer on the UI thread before creating windows. GDI is the default.
+    // Returns false if the requested renderer cannot be initialized; the current renderer is kept.
+    [[nodiscard]] bool set_backend(render_backend backend) noexcept;
+    [[nodiscard]] render_backend backend() noexcept;
+
     // While one of these is alive, the shapes drawn to its dc share a single GDI+ graphics object, which is much cheaper
     // than making one per shape. Make one around a panel's whole paint.
     class frame
     {
     public:
         explicit frame(void* dc) noexcept;
+        // For a complete opaque panel paint, allows a single hardware Direct2D frame.
+        frame(void* dc, std::int32_t width, std::int32_t height, std::uint32_t background) noexcept;
         ~frame();
+        // Completes GPU drawing before a caller reads from the HDC. False requests a GDI repaint.
+        [[nodiscard]] bool finish() noexcept;
         frame(const frame&) = delete;
         frame& operator=(const frame&) = delete;
 
@@ -22,6 +36,7 @@ namespace chrome::draw
         // The native graphics state lives inside the paint scope, including for nested paints.
         alignas(std::max_align_t) std::byte m_storage[512];
         void* m_previous{nullptr};
+        bool m_gpu{false};
     };
 
     // Shapes drawn at several times the size and shrunk onto the dc when it ends, for small round artwork that plain
@@ -50,6 +65,7 @@ namespace chrome::draw
         std::int32_t m_scale{4};
         void* m_bitmap{nullptr};
         void* m_graphics{nullptr};
+        void* m_native_layer{nullptr};
     };
 
     // Limits drawing to the area, inside any limit already set. unclip puts back what there was before. They nest.
