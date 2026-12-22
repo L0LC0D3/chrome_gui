@@ -42,6 +42,8 @@ namespace chrome
 
         // The text of one cell, UTF-8. It has to stay valid until the next call, and a sort asks for two cells at a time, so
         // a source that makes its text on the fly keeps at least a few buffers in turn.
+        // An optional picture before the first column. The row is the source index, even when sorted.
+        using picture_fn = void (*)(void* user, void* dc, std::uint32_t row, const dock_rect& box) noexcept;
         using cell_fn = const char* (*)(void* user, std::uint32_t row, std::uint32_t column) noexcept;
         // Orders two rows of the source by a column: below 0 when a comes first, above 0 when b does. The default
         // compares the text, with numbers by value and other text without regard to case.
@@ -65,6 +67,7 @@ namespace chrome
         table_view& clear_columns() noexcept;
 
         // The rows come from a function. The selection is cleared, and the sort is kept.
+        table_view& set_picture_painter(picture_fn fn) noexcept { m_picture = fn; return *this; }
         table_view& set_source(cell_fn source, void* user, std::uint32_t count) noexcept;
         // The table got more or fewer rows, with the same source. A selection past the new end is dropped.
         table_view& set_count(std::uint32_t count) noexcept;
@@ -214,6 +217,7 @@ namespace chrome
 
         column m_cols[k_max_columns]{};
         std::uint32_t m_columns{0};
+        picture_fn m_picture{nullptr};
         cell_fn m_source{nullptr};
         void* m_source_user{nullptr};
         compare_fn m_compare{nullptr};

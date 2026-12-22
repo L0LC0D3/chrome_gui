@@ -1119,7 +1119,16 @@ namespace chrome
                 else if (m_cols[c].align == column_align::center)
                     flags |= draw::text_center;
 
-                draw::text(dc, {column_left(c) + padding, row.y, std::max(column_pixels(c) - 2 * padding, 0), row.height}, text, row_ink, flags);
+                dock_rect cell_box{column_left(c) + padding, row.y, std::max(column_pixels(c) - 2 * padding, 0), row.height};
+                if (c == 0 && m_picture != nullptr && cell_box.width >= row.height)
+                {
+                    const std::int32_t inset = draw::px(2);
+                    const std::int32_t side = std::max(row.height - 2 * inset, 1);
+                    m_picture(m_source_user, dc, source, {cell_box.x, row.y + inset, side, side});
+                    cell_box.x += row.height;
+                    cell_box.width -= row.height;
+                }
+                draw::text(dc, cell_box, text, row_ink, flags);
             }
         }
 
