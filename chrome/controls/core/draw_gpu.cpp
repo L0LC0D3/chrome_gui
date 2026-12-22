@@ -278,8 +278,9 @@ namespace chrome::draw::direct2d
                     return;
                 const auto dest = rect_of(destination);
                 const auto src = rect_of(source);
+                // High-quality cubic can lose the first downsampled layer after the scratch bitmap changes size.
                 m_context->DrawBitmap(surface->bitmap, &dest, 1.0f,
-                    smooth ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src, nullptr);
+                    smooth ? D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src, nullptr);
             }
 
             [[nodiscard]] bool image(const dock_rect& area, const std::uint8_t* pixels, std::uint32_t width, std::uint32_t height) noexcept
