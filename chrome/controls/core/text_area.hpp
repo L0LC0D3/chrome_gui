@@ -24,11 +24,26 @@ namespace chrome
         count
     };
 
+    struct source_diagnostic
+    {
+        std::int32_t line{};
+        std::int32_t column{1};
+        bool warning{};
+        char message[320]{};
+    };
+
+    struct source_diagnostics
+    {
+        static constexpr std::int32_t k_max = 64;
+        source_diagnostic items[k_max]{};
+        std::int32_t count{};
+    };
+
     // The words a completer offers. Words already in the list are not added twice.
     struct completion_list
     {
         static constexpr std::int32_t k_max = 512;
-        static constexpr std::int32_t k_text = 40;
+        static constexpr std::int32_t k_text = 192;
 
         char text[k_max][k_text]{};
         syntax_class kind[k_max]{};
@@ -72,11 +87,28 @@ namespace chrome
         // the ones that start with the typed part, so the completer need not.
         using complete_fn = void (*)(void* user, const wchar_t* text, std::int32_t length, std::int32_t word_start, std::int32_t caret, completion_list& out) noexcept;
 
+        // A language identifies a delimited path. The document resolves the typed directory.
+        using path_context_fn = bool (*)(const wchar_t* text, std::int32_t caret, std::int32_t& begin, wchar_t& closing) noexcept;
+        using list_paths_fn = void (*)(void* user, const char* directory, completion_list& out) noexcept;
+        void set_path_completer(path_context_fn context, list_paths_fn list, void* user) noexcept;
         text_area& set_highlighter(highlight_fn handler, void* user) noexcept;
         text_area& set_completer(complete_fn handler, void* user) noexcept;
         // Opens the list now, even with nothing typed. false when there is nothing to offer.
         bool show_completions() noexcept;
         [[nodiscard]] bool completions_open() const noexcept { return m_pop_open; }
+
+        // Opt in to a fixed-pitch source view. Ranges refer to the current logical text.
+        void set_code_view(const wchar_t* comment, wchar_t indent_after) noexcept;
+        void add_fold(std::int32_t start, std::int32_t end) noexcept;
+        void reset_folds(bool retain = false) noexcept;
+        void set_header(std::int32_t end, const wchar_t* comment, wchar_t indent_after) noexcept;
+        [[nodiscard]] bool folded(std::int32_t start) const noexcept;
+        void toggle_fold(std::int32_t position) noexcept;
+        void zoom(std::int32_t delta) noexcept;
+        [[nodiscard]] const std::uint8_t* syntax() const noexcept { ensure_syntax(); return m_classes; }
+        bool replace_range(std::int32_t begin, std::int32_t end, const wchar_t* text, std::int32_t count) noexcept;
+        void toggle_comment() noexcept;
+        [[nodiscard]] bool code_view() const noexcept { return m_comment != nullptr; }
 
         text_area() noexcept = default;
         text_area(const text_area&) = delete;
@@ -84,6 +116,11 @@ namespace chrome
 
         // The text is UTF-8. Setting it does not call the handler, and clears the undo history.
         text_area& set_text(const char* utf8) noexcept;
+        // Reject malformed or oversized UTF-8 before replacing an open file.
+        [[nodiscard]] bool try_set_text(const char* utf8) noexcept;
+        // The owner retains the list and clears it when the source changes.
+        void set_diagnostics(const source_diagnostics* list, std::int32_t active = -1) noexcept;
+        [[nodiscard]] const source_diagnostic* diagnostic_at(std::int32_t line) const noexcept;
         // The placeholder, the name and the tooltip are UTF-8 and have to outlive the area.
         text_area& set_placeholder(const char* text) noexcept { m_placeholder = text; return *this; }
         text_area& set_name(const char* name) noexcept { m_name = name; return *this; }
@@ -165,6 +202,32 @@ namespace chrome
         void on_focus(bool gained) noexcept override;
 
     private:
+        struct fold
+        {
+            std::int32_t start{};
+            std::int32_t end{};
+            bool closed{};
+        };
+        static constexpr std::int32_t k_folds = 256;
+        fold m_folds[k_folds]{};
+        std::int32_t m_fold_count{};
+        std::int32_t m_closed[k_folds]{};
+        std::int32_t m_closed_count{};
+        const source_diagnostics* m_diagnostics{};
+        std::int32_t m_active_diagnostic{-1};
+        std::int32_t m_header_end{};
+        const wchar_t* m_header_comment{};
+        wchar_t m_header_indent{};
+        std::int32_t m_font_size{14};
+        mutable std::int32_t m_font_pixels{};
+        const wchar_t* m_comment{};
+        wchar_t m_indent_after{};
+        void edit_lines(bool comment, bool remove) noexcept;
+        void newline() noexcept;
+        [[nodiscard]] bool pairs(wchar_t left, wchar_t right) const noexcept;
+        [[nodiscard]] bool in_literal(std::int32_t at) const noexcept;
+        [[nodiscard]] std::int32_t matching_bracket(std::int32_t at) const noexcept;
+
         struct snapshot
         {
             wchar_t text[k_capacity];
@@ -287,6 +350,11 @@ namespace chrome
         mutable std::uint8_t m_classes[k_capacity]{};
         mutable bool m_syntax_dirty{true};
 
+        path_context_fn m_path_context{};
+        list_paths_fn m_list_paths{};
+        void* m_path_user{};
+        std::int32_t m_word_end{};
+        wchar_t m_closing{};
         complete_fn m_complete{nullptr};
         void* m_complete_user{nullptr};
         completion_list m_choices{};
