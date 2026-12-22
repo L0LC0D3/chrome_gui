@@ -96,6 +96,7 @@ namespace chrome
         void on_double_click(std::int32_t x, std::int32_t y) noexcept override;
         bool on_drag(std::int32_t x, std::int32_t y) noexcept override;
         bool on_move(std::int32_t x, std::int32_t y) noexcept override;
+        bool on_wheel(std::int32_t x, std::int32_t y, std::int32_t notches) noexcept override;
         void on_release() noexcept override;
         void on_leave() noexcept override;
         [[nodiscard]] bool focusable() const noexcept override { return true; }

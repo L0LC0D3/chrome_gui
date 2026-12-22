@@ -231,6 +231,13 @@ namespace chrome
         return m_inner.on_mouse(mouse_at(mouse_event::move, x, y));
     }
 
+    bool popover::on_wheel(std::int32_t x, std::int32_t y, std::int32_t notches) noexcept
+    {
+        panel_mouse mouse = mouse_at(mouse_event::wheel, x, y);
+        mouse.wheel = notches;
+        return m_inner.on_wheel(mouse);
+    }
+
     void popover::on_release() noexcept
     {
         (void)m_inner.on_mouse(mouse_at(mouse_event::up, m_x, m_y));
